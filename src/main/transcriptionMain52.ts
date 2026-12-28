@@ -174,11 +174,18 @@ export function runProcess(
     }
     let child: ChildProcess;
     try {
-      child = spawn(file, [...args], {
+      // A .js engine/ffmpeg path (tests, dev overrides) runs through the
+      // current Node/Electron-as-Node binary: shebang scripts cannot be
+      // spawned directly on Windows, and this stays shell-free.
+      const isJs = file.toLowerCase().endsWith('.js');
+      child = spawn(isJs ? process.execPath : file, isJs ? [file, ...args] : [...args], {
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'ignore', 'pipe'],
-        env: { PATH: process.env.PATH ?? '', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' },
+        env: {
+          PATH: process.env.PATH ?? '', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
+          ...(isJs ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+        },
       });
     } catch (err) {
       reject(new TranscriptionError('ENGINE_FAILED', `تعذر تشغيل المحرك: ${String(err)}`));

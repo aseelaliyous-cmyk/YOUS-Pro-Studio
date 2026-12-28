@@ -62,6 +62,13 @@ async function makeService(over: Partial<ConstructorParameters<typeof Transcript
 }
 
 async function writeExecutable(dir: string, name: string, body: string): Promise<string> {
+  // Windows cannot spawn shebang scripts; write a .js file there, which
+  // runProcess executes through the Node binary (shell-free).
+  if (process.platform === 'win32') {
+    const p = path.join(dir, `${name}.js`);
+    await fs.writeFile(p, `${body}\n`);
+    return p;
+  }
   const p = path.join(dir, name);
   await fs.writeFile(p, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
   return p;
@@ -274,6 +281,10 @@ test('service: engine missing / input missing / timeout / cancel are explicit', 
 test('resolveWhisperEngine: env/bundled/vendor/PATH order and honest missing', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yous-tr52-eng-'));
   const exe = await writeExecutable(dir, 'whisper-cli', 'process.exit(0);');
+  if (process.platform === 'win32') {
+    // PATH lookup searches for whisper-cli.exe on Windows.
+    await fs.copyFile(exe, path.join(dir, 'whisper-cli.exe'));
+  }
 
   const fromEnv = await resolveWhisperEngine({ env: { YOUS_WHISPER_CLI: exe, PATH: '' } });
   assert.equal(fromEnv.available, true);

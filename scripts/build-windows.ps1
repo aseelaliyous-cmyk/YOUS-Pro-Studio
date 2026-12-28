@@ -129,8 +129,8 @@ try {
                 Get-Content -LiteralPath $TestLog | ForEach-Object { Write-Host $_ }
                 if ($TestExit -ne 0) {
                     $FailLines = Select-String -LiteralPath $TestLog `
-                        -Pattern '✖|not ok|AssertionError|Error:|error TS|FAIL' |
-                        Select-Object -First 20
+                        -Pattern 'not ok|AssertionError|error TS|# fail|actual:|expected:' |
+                        Select-Object -First 30
                     foreach ($Line in $FailLines) {
                         $Msg = $Line.Line.Trim()
                         if ($Msg.Length -gt 300) { $Msg = $Msg.Substring(0, 300) }
