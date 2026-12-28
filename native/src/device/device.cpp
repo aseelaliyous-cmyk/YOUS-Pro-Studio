@@ -45,7 +45,7 @@ DeviceInfo detect_device() {
 
 std::string device_info_json(const DeviceInfo& info) {
   std::ostringstream out;
-  out << "{\"engine\":\"yous-engine\",\"version\":\"6.0.1\""
+  out << "{\"engine\":\"yous-engine\",\"version\":\"6.2.0\""
       << ",\"os\":\"" << detail::json_escape(info.os) << "\""
       << ",\"arch\":\"" << detail::json_escape(info.arch) << "\""
       << ",\"logicalCores\":" << info.cpu.logical_cores

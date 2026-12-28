@@ -1,4 +1,4 @@
-# YOUS-PRO Studio 6.0.1 — native engine core.
+# YOUS-PRO Studio 6.2.0 — native engine core.
 #
 #   cmake -S native -B native/build
 #   cmake --build native/build -j4
@@ -10,7 +10,7 @@
 #   -DYOUS_WITH_VULKAN=ON  requires Vulkan SDK + Vulkan GPU/driver
 #   -DYOUS_WITH_METAL=ON   requires macOS + Xcode (Apple platforms only)
 cmake_minimum_required(VERSION 3.20)
-project(yous_engine VERSION 6.0.1 LANGUAGES CXX)
+project(yous_engine VERSION 6.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
