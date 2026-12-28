@@ -2157,6 +2157,67 @@ input, textarea, select,
 }
 .font59-card { text-align: start; }
 
+/* ---- 6.0.1 five-tab Inspector + library scroll root fixes ----
+   The library list and inspector body are the ONLY scroll areas of
+   their panels: flex:1 + min-height:0 pins the panel head / tab bar /
+   tools above them and stops content height from resizing the panel
+   (the old flex:0 1 auto let huge virtual content shrink siblings). */
+#library-list { flex: 1 1 auto; min-height: 0; }
+#library-tools, #library-hint { flex: none; }
+#inspector-body { flex: 1 1 auto; min-height: 0; }
+.insp60-tabs {
+  display: flex; gap: 2px; margin: 4px 0 10px; padding: 3px;
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: var(--r-md); position: sticky; top: -12px; z-index: 5;
+}
+.insp60-tab {
+  flex: 1 1 0; min-width: 0; display: flex; flex-direction: column;
+  align-items: center; gap: 2px; padding: 6px 2px;
+  border: 1px solid transparent; border-radius: var(--r-sm);
+  background: transparent; color: var(--muted);
+  font-size: var(--fs-xs); font-weight: 650; line-height: 1.2;
+}
+.insp60-tab .insp60-tab-label {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 11px;
+}
+.insp60-tab:hover:not(:disabled) { color: var(--text); background: var(--panel-3); }
+/* Identity turquoise (the 5.7 layer redefined --teal to the blue
+   accent, so the active tab pins the brand turquoise explicitly). */
+.insp60-tabs .insp60-tab.active {
+  color: #00c2a8; border-color: #00c2a8;
+  background: var(--panel); box-shadow: inset 0 -2px 0 #00c2a8;
+}
+html[data-theme="light"] .insp60-tabs .insp60-tab.active {
+  color: #00806d; border-color: #00806d;
+  box-shadow: inset 0 -2px 0 #00806d;
+}
+.insp60-tab:focus-visible { outline: 2px solid #00c2a8; outline-offset: 1px; }
+.insp60-panel[hidden] { display: none; }
+.insp60-group { margin-bottom: 8px; }
+.insp60-group-body {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  padding: 0 10px 10px;
+}
+.insp60-group-body > * { min-width: 0; }
+.insp60-group-body > .field.wide,
+.insp60-group-body > details,
+.insp60-group-body > section,
+.insp60-group-body > .panel-actions,
+.insp60-group-body > .kf-diamond-row,
+.insp60-group-body > .mask-slider-row,
+.insp60-group-body > .insp60-unit,
+.insp60-group-body > .ui55-insp-head,
+.insp60-group-body > .insp-sub,
+.insp60-group-body > .hint,
+.insp60-group-body > .feature-note,
+.insp60-group-body > .kv { grid-column: 1 / -1; }
+.insp60-unit .field-grid { margin-bottom: 6px; }
+.insp60-empty { padding: 8px 2px; }
+@media (max-width: 900px) {
+  .insp60-tab { font-size: 11px; padding-inline: 1px; }
+}
+
 
 /* ---- browser trial: small banner + touch/small-screen (5.6) ---- */
 #electron-warning { font-size: 12.5px; }
@@ -3269,6 +3330,7 @@ const { UI54_LOCALE_KEY, friendlyError54, localeDir, otherLocale, parseUi54Local
 const { initUi57, syncUi57Labels, toggleUi57 } = __require("renderer/ui57.js");
 const { registerUiStateStore58, setBounded58 } = __require("renderer/ui58-state.js");
 const { previewHitClip59, timelinePress59 } = __require("renderer/ui59-inspector.js");
+const { buildInspectorTabs60, copyMotion60, parseInspectorTab60, pasteMotion60 } = __require("renderer/ui60-inspector.js");
 const { bulkSection59, openProjectSettings59 } = __require("renderer/ui59-project-bulk.js");
 const { applyBulkClipPatch59, bulkApplicable, moveSelection59 } = __require("core/bulkEdit59.js");
 const { dragTransform59, displayCorners59, handlePositions59 } = __require("renderer/ui59-transform.js");
@@ -3419,6 +3481,10 @@ let currentProjectFileName = null;
 let library54 = null;
 let startScreen54 = null;
 let libraryTab = 'media';
+// 6.0.1 five-tab Inspector: last tab persists in Preferences uiState.
+let inspectorTab60 = 'basic';
+let inspectorSelectionKey60 = '';
+let motionClipboard60 = null;
 // 5.9 two-level library navigation: level 1 is the tabs menu filling
 // the panel; pressing a tab opens only that section (level 2, tabs
 // hidden) with a back button returning to the menu. The panel starts
@@ -3738,8 +3804,15 @@ function render(opts = {}) {
         renderLibrary();
     updateExportSummary();
     const focusInInspector = ui.inspectorBody.contains(document.activeElement);
-    if (!opts.skipInspector && !focusInInspector)
+    // 6.0.1: a selection change always rebuilds the Inspector (even
+    // with focus inside it) — otherwise keyboard/timeline selection
+    // left the previous element's tabs and values on screen.
+    const selectionKey60 = store.state.session.selection.join(',')
+        + '|' + (selectedAssetId ?? '');
+    if (!opts.skipInspector
+        && (!focusInInspector || selectionKey60 !== inspectorSelectionKey60)) {
         renderInspector();
+    }
     renderTrackHeaders();
     // 5.4 empty states: timeline overlay + inspector note when nothing is
     // selected (renderInspector leaves the body empty in that case).
@@ -4746,8 +4819,15 @@ function renderLibrary() {
     const matches = (text) => !query || text.toLowerCase().includes(query);
     // 5.4 Lane A: the media tab owns the virtual list classes; other tabs
     // render plain block content into the same container.
+    // 6.0.1: deactivate Library54 while another section owns the shared
+    // container — its scroll listener used to wipe that section's content
+    // on the first wheel scroll (only the media toolbar stayed visible).
     if (libraryTab !== 'media') {
+        library54?.deactivate60();
         ui.libraryList.classList.remove('lib54-virtual', 'lib54-grid-mode', 'lib54-list-mode');
+    }
+    else {
+        library54?.activate60();
     }
     ui.libraryCategory.hidden = libraryTab !== 'shapes' && libraryTab !== 'templates'
         && libraryTab !== 'media';
@@ -5594,7 +5674,296 @@ function propertiesGroups59(grid, kind, summaries) {
     }
     return out;
 }
+/** 6.0.1: move the already-built inspector controls (everything after
+ *  the title/subtitle) into the five tabs. Controls are moved, never
+ *  recreated, so every existing property keeps its wiring and undo. */
+function tabifyInspector60(body, keepCount) {
+    const nodes = [...body.children].slice(keepCount);
+    for (const node of nodes)
+        node.remove();
+    body.append(buildInspectorTabs60(nodes, {
+        activeTab: inspectorTab60,
+        onTabChange: (tab) => {
+            inspectorTab60 = tab;
+            syncUiState58({ inspectorTab: tab });
+        },
+    }));
+}
+/**
+ * 6.0.1 controls that complete the five-tab spec on real engine paths:
+ * duration/end, effective size, centering, track lock/hide, rounded
+ * corners (mask radius), copy/paste motion, keyframe timing/easing,
+ * tonal color ranges + reset, layer order, reverse, technical info.
+ * Each unit pins its tab/group; nothing here is decorative.
+ */
+function inspectorExtra60(track, clip, localFrame, patch) {
+    const root = el('section', 'feature-section insp60-extra');
+    const unit = (tab, group, children) => {
+        const wrap = el('div', 'insp60-unit');
+        wrap.dataset.tab60 = tab;
+        wrap.dataset.group60 = group;
+        const grid = el('div', 'field-grid');
+        grid.append(...children);
+        wrap.append(grid);
+        root.append(wrap);
+    };
+    const duration = clipDurationFrames(clip);
+    // Basic: duration + end (start/source fields already exist).
+    unit('basic', 'identity', [
+        numField('مدة العنصر (إطار)', duration, '1', (v) => {
+            const frames = Math.max(1, Math.round(v));
+            const sourceSpan = clip.frozen ? frames : Math.round(frames * clip.speed);
+            return patch('مدة العنصر', 'duration60', { sourceOut: clip.sourceIn + Math.max(1, sourceSpan) });
+        }),
+        numField('نهاية العنصر (إطار)', clipEndFrame(clip), '1', (v) => patch('نهاية العنصر', 'end60', { startFrame: Math.max(0, Math.round(v) - duration) })),
+    ]);
+    // Basic: effective pixel size where a real base box exists. Text and
+    // shape already expose their box/width fields directly.
+    const asset = assetOfClip(clip);
+    const baseBox = clip.kind === 'media' && asset?.probe.width && asset.probe.height
+        ? { width: asset.probe.width, height: asset.probe.height }
+        : clip.kind === 'sequence' || clip.kind === 'background'
+            || clip.kind === 'particles' || clip.kind === 'vfx'
+            ? { width: seq().width, height: seq().height }
+            : clip.kind === 'motion' && clip.motion
+                ? { width: clip.motion.width, height: clip.motion.height }
+                : null;
+    if (baseBox) {
+        const effW = baseBox.width * clip.transform.scale
+            * (clip.transform.scaleX ?? 1);
+        const effH = baseBox.height * clip.transform.scale
+            * (clip.transform.scaleY ?? 1);
+        unit('basic', 'transform', [
+            numField('العرض الفعلي (بكسل)', Math.round(effW), '1', (v) => patch('العرض الفعلي', 'effW60', { transform: { scaleX: Math.max(0.01, v)
+                        / (baseBox.width * clip.transform.scale) } })),
+            numField('الارتفاع الفعلي (بكسل)', Math.round(effH), '1', (v) => patch('الارتفاع الفعلي', 'effH60', { transform: { scaleY: Math.max(0.01, v)
+                        / (baseBox.height * clip.transform.scale) } })),
+        ]);
+    }
+    // Basic: centering (transform origin is the frame center), element
+    // show/hide, and its track's lock/hide.
+    const alignRow = el('div', 'panel-actions');
+    alignRow.append(button('توسيط أفقي', 'جعل X صفراً: مركز الإطار أفقياً', () => {
+        patch('توسيط أفقي', 'centerX60', { transform: { x: 0 } });
+        render();
+    }), button('توسيط عمودي', 'جعل Y صفراً: مركز الإطار عمودياً', () => {
+        patch('توسيط عمودي', 'centerY60', { transform: { y: 0 } });
+        render();
+    }), button('توسيط كامل', 'توسيط العنصر في الإطار أفقياً وعمودياً', () => {
+        patch('توسيط كامل', 'center60', { transform: { x: 0, y: 0 } });
+        render();
+    }), button('إعادة ضبط التحويل', 'موضع ومقياس ودوران وارتكاز إلى الافتراضي', () => {
+        patch('إعادة ضبط التحويل', 'resetTransform60', {
+            transform: {
+                x: 0, y: 0, scale: 1, scaleX: 1, scaleY: 1, rotation: 0,
+                anchorX: 0, anchorY: 0,
+            },
+        });
+        render();
+    }));
+    const alignWrap = el('div', 'insp60-unit');
+    alignWrap.dataset.tab60 = 'basic';
+    alignWrap.dataset.group60 = 'align';
+    const alignGrid = el('div', 'field-grid');
+    alignGrid.append(checkField('إظهار العنصر', clip.enabled !== false, (v) => patch(v ? 'إظهار العنصر' : 'إخفاء العنصر', 'enabled60', { enabled: v })), checkField('قفل المسار', track.locked, (v) => {
+        const ok = run(v ? 'قفل المسار' : 'فتح قفل المسار', (s) => setTrackFlags(s, track.id, { locked: v }));
+        render();
+        return ok;
+    }), checkField('إخفاء المسار', track.hidden, (v) => {
+        const ok = run(v ? 'إخفاء المسار' : 'إظهار المسار', (s) => setTrackFlags(s, track.id, { hidden: v }));
+        render();
+        return ok;
+    }));
+    alignWrap.append(alignRow, alignGrid);
+    root.append(alignWrap);
+    // Appearance: rounded corners via the real mask SDF (preview+export).
+    if (clip.kind !== 'caption' && clip.kind !== 'adjustment'
+        && clip.kind !== 'text') {
+        unit('appearance', 'style', [
+            numField('استدارة زوايا العنصر ٪', Math.round((clip.mask?.cornerRadius ?? 0) * 100), '1', (v) => {
+                const radius = Math.max(0, Math.min(50, v)) / 100;
+                const current = clip.mask;
+                if (!current && radius === 0)
+                    return true;
+                if (current && radius === 0 && current.type === 'rect'
+                    && current.x === 0 && current.y === 0 && current.w === 1
+                    && current.h === 1 && current.feather === 0 && !current.invert) {
+                    return patch('استدارة الزوايا', 'radius60', { mask: null });
+                }
+                const mask = current
+                    ? { ...current, type: 'rect', cornerRadius: radius }
+                    : {
+                        type: 'rect', x: 0, y: 0, w: 1, h: 1,
+                        feather: 0, invert: false, cornerRadius: radius,
+                    };
+                return patch('استدارة الزوايا', 'radius60', { mask });
+            }),
+        ]);
+    }
+    // Motion: copy/paste motion, easing at the playhead, keyframe timing.
+    const motionWrap = el('div', 'insp60-unit');
+    motionWrap.dataset.tab60 = 'motion';
+    motionWrap.dataset.group60 = 'keyframes';
+    const motionRow = el('div', 'panel-actions');
+    const pasteBtn = button('لصق الحركة', motionClipboard60
+        ? 'تطبيق الكي فريم وحركة الدخول/الخروج المنسوخة على هذا العنصر'
+        : 'انسخ حركة عنصر أولاً', () => {
+        if (!motionClipboard60) {
+            setStatus('لا حركة منسوخة بعد — انسخ حركة عنصر أولاً', true);
+            return;
+        }
+        const pasted = pasteMotion60(clip.kind, motionClipboard60, duration);
+        const ok = run('لصق الحركة', (s) => {
+            let next = setClipKeyframes(s, clip.id, pasted.keyframes);
+            if (pasted.animation) {
+                next = updateClipProps(next, clip.id, { animation: pasted.animation });
+            }
+            return next;
+        });
+        if (ok)
+            setStatus('لُصقت الحركة على العنصر — Ctrl+Z للتراجع');
+        render();
+    });
+    pasteBtn.disabled = !motionClipboard60;
+    motionRow.append(button('نسخ الحركة', 'نسخ كل كي فريم هذا العنصر وحركة دخوله وخروجه', () => {
+        motionClipboard60 = copyMotion60(clip);
+        const count = Object.values(motionClipboard60.keyframes)
+            .reduce((n, t) => n + (t?.length ?? 0), 0);
+        setStatus(`نُسخت الحركة (${count} كي فريم) — حدّد عنصراً آخر والصقها`);
+        render();
+    }), pasteBtn);
+    motionWrap.append(motionRow);
+    const kfAtPlayhead = Object.entries(clip.keyframes ?? {})
+        .filter(([, t]) => t?.some((kf) => kf.frame === localFrame));
+    if (kfAtPlayhead.length > 0) {
+        const easingGrid = el('div', 'field-grid');
+        easingGrid.append(selectField('تخفيف كي فريم المؤشر', kfAtPlayhead[0][1].find((kf) => kf.frame === localFrame).easing, [['bezier', 'ناعم Bézier'], ['linear', 'خطي'], ['hold', 'ثابت Hold']], (v) => {
+            const next = { ...(clip.keyframes ?? {}) };
+            for (const [prop, trackKf] of Object.entries(next)) {
+                next[prop] = trackKf.map((kf) => kf.frame === localFrame
+                    ? { ...kf, easing: v } : kf);
+            }
+            const ok = run('تخفيف الكي فريم', (s) => setClipKeyframes(s, clip.id, next));
+            render();
+            return ok;
+        }));
+        motionWrap.append(easingGrid);
+    }
+    // Keyframe timing edit for the four core motion props.
+    const timingProps = [
+        ['position', 'الموضع'], ['scale', 'المقياس'],
+        ['rotation', 'الدوران'], ['opacity', 'الشفافية'],
+    ];
+    const timingFields = [];
+    for (const [prop, label] of timingProps) {
+        for (const kf of clip.keyframes?.[prop] ?? []) {
+            timingFields.push(numField(`توقيت كي فريم ${label} عند ${kf.frame}`, kf.frame, '1', (v) => {
+                const target = Math.max(0, Math.min(duration - 1, Math.round(v)));
+                const trackKf = clip.keyframes?.[prop] ?? [];
+                const moved = upsertKeyframe(removeKeyframe(trackKf, kf.frame), { ...kf, frame: target });
+                const next = {
+                    ...(clip.keyframes ?? {}), [prop]: moved,
+                };
+                const ok = run(`توقيت كي فريم ${label}`, (s) => setClipKeyframes(s, clip.id, next));
+                render();
+                return ok;
+            }));
+        }
+    }
+    if (timingFields.length > 0) {
+        const timingGrid = el('div', 'field-grid');
+        timingGrid.append(...timingFields);
+        motionWrap.append(timingGrid);
+    }
+    root.append(motionWrap);
+    // Color: tonal ranges + reset (wheels/curves/LUT/chroma/scopes open
+    // in the color workspace from the color-tools group).
+    if (clip.kind === 'media' || clip.kind === 'adjustment'
+        || clip.kind === 'sequence') {
+        const gradePatch = (label, key, v) => patch(label, `tonal60:${key}`, {
+            grade: { ...clone(clip.grade), [key]: Math.max(-1, Math.min(1, v)) },
+        });
+        const colorWrap = el('div', 'insp60-unit');
+        colorWrap.dataset.tab60 = 'color';
+        colorWrap.dataset.group60 = 'grade';
+        const colorGrid = el('div', 'field-grid');
+        colorGrid.append(numField('الإضاءات Highlights', clip.grade.highlights ?? 0, '0.05', (v) => gradePatch('الإضاءات', 'highlights', v)), numField('الظلال Shadows', clip.grade.shadows ?? 0, '0.05', (v) => gradePatch('الظلال', 'shadows', v)), numField('البياض Whites', clip.grade.whites ?? 0, '0.05', (v) => gradePatch('البياض', 'whites', v)), numField('السواد Blacks', clip.grade.blacks ?? 0, '0.05', (v) => gradePatch('السواد', 'blacks', v)));
+        const colorRow = el('div', 'panel-actions');
+        colorRow.append(button('إعادة ضبط اللون', 'تصفير كل درجة لون هذا العنصر (قابل للتراجع)', () => {
+            patch('إعادة ضبط اللون', 'resetColor60', { grade: defaultColorGrade() });
+            render();
+        }));
+        colorWrap.append(colorGrid, colorRow);
+        root.append(colorWrap);
+    }
+    // Advanced: reverse (media/sequence), layer order, technical info.
+    if (clip.kind === 'media' || clip.kind === 'sequence') {
+        unit('advanced', 'speed', [
+            checkField('عكس التشغيل Reverse', Boolean(clip.speedCurve?.reverse), (v) => patch(v ? 'عكس التشغيل' : 'إلغاء عكس التشغيل', 'reverse60', {
+                speedCurve: {
+                    keyframes: clip.speedCurve?.keyframes?.length
+                        ? clone(clip.speedCurve.keyframes)
+                        : [{ at: 0, speed: 1, easing: 'smooth' }],
+                    reverse: v,
+                },
+            })),
+        ]);
+    }
+    const advWrap = el('div', 'insp60-unit');
+    advWrap.dataset.tab60 = 'advanced';
+    advWrap.dataset.group60 = 'compositing';
+    const trackIndex = seq().tracks.findIndex((t) => t.id === track.id);
+    const layerRow = el('div', 'panel-actions');
+    const moveLayer = (delta, label) => {
+        try {
+            const ok = run(label, (s) => moveSelection59(s, [clip.id], 0, delta).state);
+            if (ok)
+                setStatus(`${label} — Ctrl+Z للتراجع`);
+        }
+        catch (e) {
+            setStatus(errText(e), true);
+        }
+        render();
+    };
+    layerRow.append(button('طبقة لأعلى', 'نقل العنصر إلى المسار فوقه (ترتيب الطبقات)', () => moveLayer(-1, 'طبقة لأعلى')), button('طبقة لأسفل', 'نقل العنصر إلى المسار تحته (ترتيب الطبقات)', () => moveLayer(1, 'طبقة لأسفل')));
+    advWrap.append(el('div', 'insp-sub', `المسار «${track.name}» (${trackIndex + 1} من ${seq().tracks.length})`
+        + ` · ترتيب الطبقات يتبع ترتيب المسارات`), layerRow);
+    root.append(advWrap);
+    const techWrap = el('div', 'insp60-unit');
+    techWrap.dataset.tab60 = 'advanced';
+    techWrap.dataset.group60 = 'technical';
+    const techRows = [
+        ['النوع', clip.kind],
+        ['المعرّف', clip.id.slice(0, 8)],
+        ['المسار', track.name],
+        ['البداية / النهاية', `${clip.startFrame} / ${clipEndFrame(clip)}`],
+        ['المصدر', `${clip.sourceIn} إلى ${clip.sourceOut}`],
+        ['السرعة', `${clip.speed}×`],
+    ];
+    if (asset) {
+        techRows.push(['الملف', asset.name], ['الحالة', STATE_AR[asset.state]]);
+        if (asset.probe.width && asset.probe.height) {
+            techRows.push(['الدقة الأصلية',
+                `${asset.probe.width}×${asset.probe.height}`]);
+        }
+        if (asset.probe.videoCodec) {
+            techRows.push(['ترميز الفيديو', asset.probe.videoCodec]);
+        }
+        if (asset.probe.audioCodec) {
+            techRows.push(['ترميز الصوت', asset.probe.audioCodec]);
+        }
+    }
+    for (const [k, v] of techRows) {
+        const row = el('div', 'kv');
+        row.append(el('span', undefined, k), el('b', undefined, v));
+        techWrap.append(row);
+    }
+    root.append(techWrap);
+    return root;
+}
 function renderInspector() {
+    inspectorSelectionKey60 = store.state.session.selection.join(',')
+        + '|' + (selectedAssetId ?? '');
     const body = ui.inspectorBody;
     body.replaceChildren();
     const s = seq();
@@ -5883,6 +6252,8 @@ function renderInspector() {
         if (asset) {
             body.append(el('div', 'insp-sub', `المصدر: ${asset.name} (${STATE_AR[asset.state]})`));
         }
+        body.append(inspectorExtra60(track, clip, localFrame, patch));
+        tabifyInspector60(body, 2);
         return;
     }
     if (selection.length > 1) {
@@ -5892,6 +6263,7 @@ function renderInspector() {
         body.append(row);
         // 5.9 bulk edit: shared properties + group operations.
         body.append(bulkSection59(projectBulkHost59));
+        tabifyInspector60(body, 2);
         return;
     }
     const asset = selectedAsset();
@@ -8896,6 +9268,7 @@ function applyUiState58() {
     }
     motionPref55 = st.motion;
     syncMotion55();
+    inspectorTab60 = parseInspectorTab60(st.inspectorTab);
     if (!yous)
         ui.electronWarning.hidden = st.bannerDismissed;
 }
@@ -9737,6 +10110,107 @@ maybeShowOnboarding54();
 if (new URLSearchParams(window.location.search).has('smoke')) {
     const testApi = {
         compositorMode: compositor.mode,
+        /** 6.0.1 Inspector/library verification scene (smoke only): one
+         *  clip of each kind plus 300 library assets, so an external
+         *  harness can drive the real tabs and library scrolling. */
+        async stage60() {
+            document.querySelectorAll('.modal51-backdrop').forEach((n) => n.remove());
+            [...document.querySelectorAll('button')]
+                .find((b) => b.textContent?.includes('تخط'))?.click();
+            await ensureShapeImage('031_heart');
+            const project = makeProject('اختبار 6.0.1');
+            const sequence = project.sequences[0];
+            sequence.width = 1280;
+            sequence.height = 720;
+            const assets = Array.from({ length: 300 }, (_, i) => ({
+                id: newId(),
+                name: `clip-${String(i).padStart(3, '0')}.${i % 3 === 2 ? 'wav' : 'mp4'}`,
+                kind: i % 3 === 2 ? 'audio' : 'video',
+                state: i % 37 === 0 ? 'offline' : 'online',
+                size: 1_000_000 + i, mtimeMs: 1700000000000 + i,
+                contentHash: 'a'.repeat(64),
+                probe: {
+                    width: 1920, height: 1080, durationSec: 30,
+                    videoCodec: 'h264', audioCodec: 'aac', channels: 2,
+                    sampleRate: 48000, fps: { num: 30, den: 1 },
+                },
+                relPath: `folder${i % 5}/clip-${i}.mp4`,
+            }));
+            project.mediaPool.push(...assets);
+            let state = { project, session: makeSession(project) };
+            const trackOf = (kind, index = 0) => activeSequence(state).tracks.filter((t) => t.kind === kind)[index];
+            const ids = {};
+            const video = addClip(state, {
+                trackId: trackOf('video', 1).id, kind: 'media', name: 'فيديو',
+                mediaId: assets[1].id, startFrame: 0, sourceIn: 0, sourceOut: 150,
+            });
+            state = video.state;
+            ids.video = video.clipId;
+            const audio = addClip(state, {
+                trackId: trackOf('audio', 0).id, kind: 'media', name: 'صوت',
+                mediaId: assets[2].id, startFrame: 0, sourceIn: 0, sourceOut: 150,
+            });
+            state = audio.state;
+            ids.audio = audio.clipId;
+            const bg = addElementClip(state, {
+                kind: 'background', name: 'خلفية', sourceIn: 0, sourceOut: 150,
+                background: { type: 'gradient', color1: '#0f172a', color2: '#2563eb', angle: 135 },
+            });
+            state = bg.state;
+            ids.background = bg.clipId;
+            const text = addElementClip(state, {
+                kind: 'text', name: 'عنوان', text: 'مرحباً بالعالم',
+                sourceIn: 0, sourceOut: 150,
+                textStyle: { ...defaultTextStyle(), fontSize: 72 },
+                transform: { x: 0, y: -200, scale: 1, rotation: 0 },
+            });
+            state = text.state;
+            ids.text = text.clipId;
+            state = addTrack(state, 'video').state;
+            const shape = addElementClip(state, {
+                kind: 'shape', name: 'شكل', sourceIn: 0, sourceOut: 150,
+                shape: { catalogId: '031_heart', width: 300, height: 300, flipX: false, flipY: false },
+                transform: { x: -400, y: 150, scale: 1, rotation: 0 },
+            });
+            state = shape.state;
+            ids.shape = shape.clipId;
+            state = addTrack(state, 'video').state;
+            const motion = addClip(state, {
+                trackId: trackOf('video', 0).id, kind: 'motion', name: 'موشن',
+                startFrame: 0, sourceIn: 0, sourceOut: 150,
+                motion: defaultMotionStyle('bar'),
+                transform: { x: 350, y: 120, scale: 0.7, rotation: 0 },
+            });
+            state = motion.state;
+            ids.motion = motion.clipId;
+            const adjustment = addClip(state, {
+                trackId: trackOf('adjustment').id, kind: 'adjustment',
+                name: 'تعديل', startFrame: 0, sourceIn: 0, sourceOut: 150,
+            });
+            state = adjustment.state;
+            ids.adjustment = adjustment.clipId;
+            const caption = addClip(state, {
+                trackId: trackOf('caption').id, kind: 'caption', name: 'كابشن',
+                startFrame: 0, sourceIn: 0, sourceOut: 150, text: 'نص الترجمة',
+            });
+            state = caption.state;
+            ids.caption = caption.clipId;
+            validateProject(JSON.parse(JSON.stringify(state.project)));
+            store.load(state);
+            selectedAssetId = null;
+            setPlayhead(10);
+            selectAndReveal59([ids.video]);
+            render();
+            return { ids, assetCount: assets.length };
+        },
+        select60(id) {
+            selectAndReveal59([id]);
+            render();
+        },
+        clip60(id) {
+            const found = findClip(seq(), id);
+            return found ? JSON.parse(JSON.stringify(found.clip)) : null;
+        },
         /** 5.9 actual-UI verification: project settings, bulk edit,
          *  transform handles, direct text edit, library drops, blending
          *  options. Driven by main when YOUS_59_DIR is set; leaves a
@@ -11196,6 +11670,8 @@ __modules["core/color.js"] = function (__exports) {
  *                   (t = temperature clamped to -1..1; positive = warmer)
  *      tint:        r *= 1 + 0.10*t, g *= 1 - 0.25*t, b *= 1 + 0.10*t
  *                   (t = tint clamped to -1..1; positive = magenta)
+ *  4b. tonal ranges: highlights/shadows/whites/blacks (-1..1, absent=0)
+ *      as luma-weighted additive offsets (see applyGradePixel).
  *   5. lift/gamma/gain per channel (ASC-CDL style):
  *                   c = pow(max(c * gain + lift, 0), 1 / gamma)
  *                   (lift 0, gamma 1, gain 1 = neutral; gamma > 1 brightens
@@ -11308,6 +11784,10 @@ function isIdentityGradeCore(g) {
     if (Math.abs(g.vibrance) > EPS || Math.abs(g.temperature) > EPS)
         return false;
     if (Math.abs(g.tint) > EPS)
+        return false;
+    if (Math.abs(g.highlights ?? 0) > EPS || Math.abs(g.shadows ?? 0) > EPS)
+        return false;
+    if (Math.abs(g.whites ?? 0) > EPS || Math.abs(g.blacks ?? 0) > EPS)
         return false;
     const hue = ((g.hue % 360) + 360) % 360;
     if (hue > EPS && 360 - hue > EPS)
@@ -11793,6 +12273,26 @@ function applyGradePixel(pixel, grade, opacity = 1, uv) {
     r *= (1 + 0.3 * temp) * (1 + 0.1 * tint);
     g *= (1 + 0.05 * temp) * (1 - 0.25 * tint);
     b *= (1 - 0.3 * temp) * (1 + 0.1 * tint);
+    // 4b. Tonal ranges (6.0.1): luma-weighted additive offsets. Shadows /
+    // highlights use squared luma falloff; blacks / whites only touch the
+    // darkest / brightest quarter. Mirrored exactly in the WebGL2 shader.
+    const tonal = (v) => clamp(finite(v ?? 0, 0), -1, 1);
+    const hi = tonal(grade.highlights);
+    const sh = tonal(grade.shadows);
+    const wh = tonal(grade.whites);
+    const bl = tonal(grade.blacks);
+    if (hi !== 0 || sh !== 0 || wh !== 0 || bl !== 0) {
+        const luma = clamp01(luma709(r, g, b));
+        const wShadows = (1 - luma) * (1 - luma);
+        const wHighlights = luma * luma;
+        const wBlacks = Math.max(0, (0.25 - luma) / 0.25) ** 2;
+        const wWhites = Math.max(0, (luma - 0.75) / 0.25) ** 2;
+        const delta = 0.35 * (sh * wShadows + hi * wHighlights)
+            + 0.25 * (bl * wBlacks + wh * wWhites);
+        r += delta;
+        g += delta;
+        b += delta;
+    }
     // 5. Lift / gamma / gain per channel.
     const lift = grade.lift;
     const gamma = grade.gamma;
@@ -25280,7 +25780,8 @@ function validateLut(v, path) {
 function validateGrade(v, path) {
     const o = obj(v, path, ['enabled', 'exposure', 'brightness', 'contrast', 'saturation',
         'vibrance', 'temperature', 'tint', 'hue', 'lift', 'gamma', 'gain', 'curves',
-        'vignette', 'lut', 'lutPreset', 'lutIntensity', 'chroma']);
+        'vignette', 'lut', 'lutPreset', 'lutIntensity', 'chroma',
+        'highlights', 'shadows', 'whites', 'blacks']);
     const curves = obj(o.curves, `${path}.curves`, ['master', 'red', 'green', 'blue']);
     const vig = obj(o.vignette, `${path}.vignette`, ['amount', 'midpoint', 'feather']);
     const chr = obj(o.chroma, `${path}.chroma`, ['enabled', 'keyColor', 'similarity', 'smoothness', 'spill']);
@@ -25316,6 +25817,11 @@ function validateGrade(v, path) {
             spill: num(chr.spill, `${path}.chroma.spill`, 0, 1),
         },
     };
+    // 6.0.1 tonal ranges: optional, absent in older projects = neutral.
+    for (const key of ['highlights', 'shadows', 'whites', 'blacks']) {
+        if (o[key] !== undefined)
+            grade[key] = num(o[key], `${path}.${key}`, -1, 1);
+    }
     if (o.lut !== undefined)
         grade.lut = validateLut(o.lut, `${path}.lut`);
     if (o.lutPreset !== undefined)
@@ -25578,8 +26084,8 @@ function validateSequenceCaptions(v, path) {
     return { cues, style: validateCaptionStyle(o.style, `${path}.style`) };
 }
 function validateClipMask(v, path) {
-    const o = obj(v, path, ['type', 'x', 'y', 'w', 'h', 'feather', 'invert']);
-    return {
+    const o = obj(v, path, ['type', 'x', 'y', 'w', 'h', 'feather', 'invert', 'cornerRadius']);
+    const mask = {
         type: oneOf(o.type, `${path}.type`, ['rect', 'ellipse']),
         x: num(o.x, `${path}.x`, -1, 2),
         y: num(o.y, `${path}.y`, -1, 2),
@@ -25588,6 +26094,11 @@ function validateClipMask(v, path) {
         feather: num(o.feather, `${path}.feather`, 0, 0.5),
         invert: bool(o.invert, `${path}.invert`),
     };
+    // 6.0.1 rounded corners: optional, absent in older projects = sharp.
+    if (o.cornerRadius !== undefined) {
+        mask.cornerRadius = num(o.cornerRadius, `${path}.cornerRadius`, 0, 0.5);
+    }
+    return mask;
 }
 function validateClip(v, path, trackId) {
     const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle']);
@@ -26114,10 +26625,13 @@ function maskSignedDistancePx(mask, u, v, layerWpx, layerHpx) {
         const qy = (py - (my + mh / 2)) / ry;
         return (Math.hypot(qx, qy) - 1) * Math.min(rx, ry);
     }
-    const dx = Math.max(mx - px, px - (mx + mw));
-    const dy = Math.max(my - py, py - (my + mh));
-    return Math.hypot(Math.max(dx, 0), Math.max(dy, 0))
-        + Math.min(Math.max(dx, dy), 0);
+    // Rounded rect (6.0.1): exact SDF with the radius clamped to half the
+    // smaller mask side; radius 0 reduces to the plain rect distance.
+    const radius = Math.min(Math.max(0, (mask.cornerRadius ?? 0) * Math.min(layerWpx, layerHpx)), mw / 2, mh / 2);
+    const qx = Math.abs(px - (mx + mw / 2)) - (mw / 2 - radius);
+    const qy = Math.abs(py - (my + mh / 2)) - (mh / 2 - radius);
+    return Math.hypot(Math.max(qx, 0), Math.max(qy, 0))
+        + Math.min(Math.max(qx, qy), 0) - radius;
 }
 /** Mask alpha 0..1 at layer-rect fraction (u, v), honoring feather/invert. */
 function maskAlphaAt(mask, u, v, layerWpx, layerHpx) {
@@ -30395,6 +30909,7 @@ uniform vec3 uLift;
 uniform vec3 uGamma;
 uniform vec3 uGain;
 uniform vec3 uVignette; // amount, midpoint, feather
+uniform vec4 uTonal; // highlights, shadows, whites, blacks (6.0.1)
 uniform int uLutMode;   // 0 none, 1 = 1D, 2 = 3D tetrahedral
 uniform float uLutSize;
 uniform float uLutIntensity;
@@ -30408,6 +30923,7 @@ uniform int uMaskOn;
 uniform int uMaskType;  // 0 rect, 1 ellipse
 uniform vec4 uMaskRect; // x, y, w, h in layer-rect fractions
 uniform float uMaskFeather;
+uniform float uMaskRadius; // rounded corners, fraction of min layer dim
 uniform int uMaskInvert;
 uniform vec2 uMaskSize; // layer rect size in canvas px
 // 5.1 extras
@@ -30439,8 +30955,11 @@ float maskAlpha(vec2 uv) {
     vec2 q = (p - (mn + sz * 0.5)) / r;
     dist = (length(q) - 1.0) * min(r.x, r.y);
   } else {
-    vec2 d = max(mn - p, p - (mn + sz));
-    dist = length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0);
+    // Rounded rect SDF, mirroring core/mask.ts exactly (radius 0 = rect).
+    float radius = min(max(uMaskRadius, 0.0) * min(uMaskSize.x, uMaskSize.y),
+      min(sz.x, sz.y) * 0.5);
+    vec2 q = abs(p - (mn + sz * 0.5)) - (sz * 0.5 - radius);
+    dist = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
   }
   float featherPx = uMaskFeather * min(uMaskSize.x, uMaskSize.y);
   float a = featherPx <= 0.001
@@ -30551,6 +31070,18 @@ vec3 applyGrade(vec3 c, vec2 uv) {
   c.r *= (1.0 + 0.3 * temp) * (1.0 + 0.1 * tint);
   c.g *= (1.0 + 0.05 * temp) * (1.0 - 0.25 * tint);
   c.b *= (1.0 - 0.3 * temp) * (1.0 + 0.1 * tint);
+  // Tonal ranges (6.0.1), mirroring core/color.ts stage 4b exactly.
+  vec4 tonal = clamp(uTonal, vec4(-1.0), vec4(1.0));
+  if (tonal != vec4(0.0)) {
+    float luma = clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    float wShadows = (1.0 - luma) * (1.0 - luma);
+    float wHighlights = luma * luma;
+    float wb = max(0.0, (0.25 - luma) / 0.25);
+    float ww = max(0.0, (luma - 0.75) / 0.25);
+    float delta = 0.35 * (tonal.y * wShadows + tonal.x * wHighlights)
+      + 0.25 * (tonal.w * wb * wb + tonal.z * ww * ww);
+    c += vec3(delta);
+  }
   c = pow(max(c * uGain + uLift, vec3(0.0)), 1.0 / max(uGamma, vec3(0.01)));
   float hueDeg = uGradeB.w;
   if (abs(mod(hueDeg, 360.0)) > 0.000000001) {
@@ -30932,7 +31463,7 @@ class Compositor {
         this.program = compileProgram(gl);
         if (!this.program)
             throw new Error('WebGL2 program failed to compile');
-        for (const name of ['uDst', 'uSrc', 'uCurve', 'uLut1d', 'uLut3d', 'uSize', 'uOpacity', 'uBlend', 'uKind', 'uCenter', 'uHalf', 'uRot', 'uClip', 'uFlip', 'uGradeOn', 'uGradeA', 'uGradeB', 'uLift', 'uGamma', 'uGain', 'uVignette', 'uLutMode', 'uLutSize', 'uLutIntensity', 'uChromaOn', 'uKeyColor', 'uChroma', 'uKeyDom', 'uAlphaPreview', 'uMaskOn', 'uMaskType', 'uMaskRect', 'uMaskFeather', 'uMaskInvert', 'uMaskSize',
+        for (const name of ['uDst', 'uSrc', 'uCurve', 'uLut1d', 'uLut3d', 'uSize', 'uOpacity', 'uBlend', 'uKind', 'uCenter', 'uHalf', 'uRot', 'uClip', 'uFlip', 'uGradeOn', 'uGradeA', 'uGradeB', 'uLift', 'uGamma', 'uGain', 'uVignette', 'uLutMode', 'uLutSize', 'uLutIntensity', 'uChromaOn', 'uKeyColor', 'uChroma', 'uKeyDom', 'uAlphaPreview', 'uMaskOn', 'uMaskType', 'uMaskRect', 'uMaskFeather', 'uMaskRadius', 'uMaskInvert', 'uMaskSize', 'uTonal',
             'uScaleX', 'uSkewTan', 'uBlurPx', 'uClipCircle', 'uFxA', 'uFxB',
             'uQuadInv', 'uQuadOn', 'uFreeCount', 'uFreePts[0]', 'uFreeFeather', 'uFreeInvert',
             'uBrush', 'uBrushOn', 'uBrushBlurPx']) {
@@ -31016,6 +31547,7 @@ class Compositor {
         gl.uniform3f(u('uGamma'), grade.gamma.r, grade.gamma.g, grade.gamma.b);
         gl.uniform3f(u('uGain'), grade.gain.r, grade.gain.g, grade.gain.b);
         gl.uniform3f(u('uVignette'), grade.vignette.amount, grade.vignette.midpoint, grade.vignette.feather);
+        gl.uniform4f(u('uTonal'), grade.highlights ?? 0, grade.shadows ?? 0, grade.whites ?? 0, grade.blacks ?? 0);
         // Curve texture 256x1 RGBA: R/G/B per-channel, A master.
         const curveKey = JSON.stringify(grade.curves);
         gl.activeTexture(gl.TEXTURE2);
@@ -31101,6 +31633,7 @@ class Compositor {
         gl.uniform1i(u('uMaskType'), mask.type === 'ellipse' ? 1 : 0);
         gl.uniform4f(u('uMaskRect'), mask.x, mask.y, mask.w, mask.h);
         gl.uniform1f(u('uMaskFeather'), mask.feather);
+        gl.uniform1f(u('uMaskRadius'), mask.cornerRadius ?? 0);
         gl.uniform1i(u('uMaskInvert'), mask.invert ? 1 : 0);
         gl.uniform2f(u('uMaskSize'), Math.max(1, sizePx.w), Math.max(1, sizePx.h));
     }
@@ -33268,6 +33801,11 @@ const UI54_STRINGS = {
         en: 'Hover an item to preview its motion before adding it.',
     },
     'inspector.properties': { ar: 'الخصائص', en: 'Properties' },
+    'inspector.tabBasic': { ar: 'أساسي', en: 'Basic' },
+    'inspector.tabAppearance': { ar: 'المظهر', en: 'Appearance' },
+    'inspector.tabMotion': { ar: 'الحركة', en: 'Motion' },
+    'inspector.tabColor': { ar: 'الألوان', en: 'Color' },
+    'inspector.tabAdvanced': { ar: 'متقدم', en: 'Advanced' },
     'inspector.transform': { ar: 'التحويل', en: 'Transform' },
     'inspector.opacity': { ar: 'الشفافية', en: 'Opacity' },
     'inspector.keyframe': { ar: 'إطار مفتاحي', en: 'Keyframe' },
@@ -36914,7 +37452,8 @@ function defaultUiState58() {
     return {
         theme: 'dark', locale: 'ar', density: 'advanced', motion: 'on',
         bannerDismissed: false, favorites: [], recentItems: [],
-        paletteRecent: [], inspectorSections: [], libraryView: 'grid',
+        paletteRecent: [], inspectorSections: [], inspectorTab: 'basic',
+        libraryView: 'grid',
         librarySort: 'name', drawerWidth: 0, startScreen: true,
         onboardingSeen: false,
     };
@@ -37287,11 +37826,16 @@ function validateUiState58(input) {
     if (input === undefined)
         return defaultUiState58();
     const obj = asRecord(input, 'preferences.uiState');
-    exactKeys(obj, [
+    // inspectorTab (6.0.1) is optional on read: files written before it
+    // must keep loading (default 'basic'), unknown keys still rejected.
+    const withTab = { inspectorTab: 'basic', ...obj };
+    exactKeys(withTab, [
         'theme', 'locale', 'density', 'motion', 'bannerDismissed', 'favorites',
-        'recentItems', 'paletteRecent', 'inspectorSections', 'libraryView',
+        'recentItems', 'paletteRecent', 'inspectorSections', 'inspectorTab',
+        'libraryView',
         'librarySort', 'drawerWidth', 'startScreen', 'onboardingSeen',
     ], 'preferences.uiState');
+    obj.inspectorTab = withTab.inspectorTab;
     const oneOf = (v, allowed, where) => {
         if (!allowed.includes(v))
             throw new PreferencesError(`${where} غير صالح`);
@@ -37316,6 +37860,7 @@ function validateUiState58(input) {
         recentItems: uiIdList58(obj.recentItems, 100, 'preferences.uiState.recentItems'),
         paletteRecent: uiIdList58(obj.paletteRecent, 50, 'preferences.uiState.paletteRecent'),
         inspectorSections: uiIdList58(obj.inspectorSections, 32, 'preferences.uiState.inspectorSections'),
+        inspectorTab: oneOf(obj.inspectorTab, ['basic', 'appearance', 'motion', 'color', 'advanced'], 'preferences.uiState.inspectorTab'),
         libraryView: oneOf(obj.libraryView, ['grid', 'list'], 'preferences.uiState.libraryView'),
         librarySort: obj.librarySort,
         drawerWidth: obj.drawerWidth === 0 ? 0
@@ -38469,6 +39014,8 @@ function clampClipMask(mask) {
         h: clampRange(mask.h, 0.01, 2),
         feather: clampRange(mask.feather, 0, 0.5),
         invert: Boolean(mask.invert),
+        ...(mask.cornerRadius !== undefined
+            ? { cornerRadius: clampRange(mask.cornerRadius, 0, 0.5) } : {}),
     };
 }
 
@@ -39471,8 +40018,13 @@ function virtualWindow(total, itemHeight, columns, scrollTop, viewportHeight, ov
     if (total <= 0 || itemHeight <= 0 || columns <= 0)
         return { start: 0, end: 0 };
     const rows = Math.ceil(total / columns);
-    const firstRow = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
-    const lastRow = Math.min(rows - 1, Math.ceil((scrollTop + viewportHeight) / itemHeight) + overscan);
+    // Clamp into the content: a stale scrollTop past the end (filter shrank
+    // the list, panel resized) must show the last rows, never an empty
+    // window (6.0.1 library-scroll fix).
+    const maxScroll = Math.max(0, rows * itemHeight - Math.max(0, viewportHeight));
+    const clampedScroll = Math.min(Math.max(0, scrollTop), maxScroll);
+    const firstRow = Math.max(0, Math.floor(clampedScroll / itemHeight) - overscan);
+    const lastRow = Math.min(rows - 1, Math.ceil((clampedScroll + viewportHeight) / itemHeight) + overscan);
     return {
         start: firstRow * columns,
         end: Math.min(total, (lastRow + 1) * columns),
@@ -39583,6 +40135,25 @@ class Library54 {
     windowSignature = '';
     /** Bumped when a thumbnail/waveform arrives so the window repaints. */
     mediaVersion56 = 0;
+    /**
+     * 6.0.1: whether the media tab currently owns the shared container.
+     * The container is reused by every library section (shapes, text,
+     * templates, elements...); before this flag the permanent scroll
+     * listener below ran renderWindow() for those sections too and
+     * replaceChildren(toolbar, spacer) wiped their content on the first
+     * wheel scroll, leaving only the media toolbar visible. The host
+     * deactivates on section switch; the class check in the listener is
+     * a second guard.
+     */
+    active60 = true;
+    /** Media scroll position saved across section switches. */
+    savedScrollTop60 = 0;
+    /** True between activate60() and the first render after it. */
+    restoreScroll60 = false;
+    resizeObserver60 = null;
+    /** Last rendered window [start, end), for thumbnail-refresh scoping. */
+    windowStart60 = 0;
+    windowEnd60 = 0;
     constructor(container, host) {
         this.container = container;
         this.host = host;
@@ -39597,6 +40168,10 @@ class Library54 {
         this.filters = { ...defaultLibraryFilters(), sort: parseLibrarySort(storedSort) };
         this.container.classList.add('lib54-virtual');
         this.container.addEventListener('scroll', () => {
+            // Only the media section's own scrolling drives the virtual
+            // window; other sections share this container (see active60).
+            if (!this.active60 || !this.container.classList.contains('lib54-virtual'))
+                return;
             if (this.raf)
                 return;
             this.raf = requestAnimationFrame(() => {
@@ -39604,16 +40179,62 @@ class Library54 {
                 this.renderWindow();
             });
         });
+        // Panel resize changes the column count / viewport: recompute the
+        // window instead of leaving stale geometry until the next scroll.
+        if (typeof ResizeObserver !== 'undefined') {
+            this.resizeObserver60 = new ResizeObserver(() => {
+                if (this.active60 && this.container.classList.contains('lib54-virtual')) {
+                    this.renderWindow();
+                }
+            });
+            this.resizeObserver60.observe(this.container);
+        }
     }
     get view() { return this.viewMode; }
     get currentFilters() { return { ...this.filters }; }
+    get isActive60() { return this.active60; }
+    /** Host: another library section took the shared container. Saves the
+     *  media scroll position and stops all media rendering/scroll work. */
+    deactivate60() {
+        if (!this.active60)
+            return;
+        this.savedScrollTop60 = this.container.scrollTop;
+        this.active60 = false;
+        if (this.raf) {
+            cancelAnimationFrame(this.raf);
+            this.raf = 0;
+        }
+        this.closeDetails();
+    }
+    /** Host: the media section owns the container again. The next render
+     *  restores the saved scroll position (not the top). */
+    activate60() {
+        if (!this.active60)
+            this.restoreScroll60 = true;
+        this.active60 = true;
+    }
     setViewMode(mode) {
+        if (mode === this.viewMode) {
+            this.render();
+            return;
+        }
+        // Keep the first visible item anchored across Grid/List instead of
+        // jumping back to the top.
+        const toolbarH = this.toolbarEl?.offsetHeight || 0;
+        const anchorRow = Math.max(0, Math.floor((this.container.scrollTop - toolbarH) / this.rowHeight()));
+        const anchorIndex = Math.min(this.items.length - 1, anchorRow * this.columns);
         this.viewMode = mode;
         try {
             localStorage.setItem(LIBRARY_VIEW_KEY, mode);
         }
         catch { /* ignore */ }
-        this.render(true);
+        this.render();
+        if (anchorIndex > 0) {
+            const cols = this.computeColumns();
+            const row = Math.floor(anchorIndex / cols);
+            this.container.scrollTop = toolbarH + row * this.rowHeight();
+            this.renderWindow();
+        }
     }
     setFilters(patch) {
         const next = { ...this.filters, ...patch };
@@ -39634,12 +40255,30 @@ class Library54 {
     }
     /** Recompute the filtered list and render the visible window. */
     render(resetScroll = false) {
+        if (!this.active60)
+            return;
         this.items = filterMediaAssets(this.host.getAssets(), this.filters);
+        // The host strips the virtual classes while another section owns
+        // the container; reclaim them on every media render or returning
+        // to media would leave the other section's content on screen.
+        this.container.classList.add('lib54-virtual');
         this.container.classList.toggle('lib54-grid-mode', this.viewMode === 'grid');
         this.container.classList.toggle('lib54-list-mode', this.viewMode === 'list');
         // Host-driven renders always repaint (proxy badges/selection may have
         // changed); only scroll-driven renders may skip an unchanged window.
         this.renderWindow(resetScroll, true);
+        if (this.restoreScroll60) {
+            this.restoreScroll60 = false;
+            if (!resetScroll && this.savedScrollTop60 > 0
+                && this.container.querySelector(':scope > .lib54-spacer')) {
+                // Returning from another section: the container scroll was reset
+                // by the other section's content; restore the media position.
+                // Only on this first render back — never fight the user's own
+                // scrolling while the media section stays open.
+                this.container.scrollTop = this.savedScrollTop60;
+                this.renderWindow(false, true);
+            }
+        }
     }
     /** Re-render visible rows only (e.g. after a thumbnail arrived). */
     refreshVisible() { this.renderWindow(false, true); }
@@ -39766,6 +40405,8 @@ class Library54 {
         this.detailsAssetId = null;
     }
     renderWindow(resetScroll = false, force = false) {
+        if (!this.active60 || !this.container.classList.contains('lib54-virtual'))
+            return;
         if (resetScroll)
             this.container.scrollTop = 0;
         const total = this.items.length;
@@ -39806,6 +40447,8 @@ class Library54 {
             return;
         }
         this.windowSignature = signature;
+        this.windowStart60 = win.start;
+        this.windowEnd60 = win.end;
         // Remove rows outside the window; rebuild the window.
         spacerEl.replaceChildren();
         for (let i = win.start; i < win.end; i++) {
@@ -39891,8 +40534,14 @@ class Library54 {
                     void this.host.fetchThumbnail(asset).then((url) => {
                         if (url) {
                             this.thumbCache.set(asset.id, url);
-                            this.mediaVersion56 += 1;
-                            this.refreshVisible();
+                            // Repaint only if this card is in the current window;
+                            // rebuilding on every arrival fights an active scroll.
+                            if (this.active60 && this.items
+                                .slice(this.windowStart60, this.windowEnd60)
+                                .some((a) => a.id === asset.id)) {
+                                this.mediaVersion56 += 1;
+                                this.refreshVisible();
+                            }
                         }
                     }).catch(() => undefined).finally(() => {
                         this.pendingThumbs.delete(asset.id);
@@ -39940,8 +40589,12 @@ class Library54 {
             void this.host.fetchWaveform(asset).then((wave) => {
                 if (wave) {
                     this.waveCache.set(asset.id, wave);
-                    this.mediaVersion56 += 1;
-                    this.refreshVisible();
+                    if (this.active60 && this.items
+                        .slice(this.windowStart60, this.windowEnd60)
+                        .some((a) => a.id === asset.id)) {
+                        this.mediaVersion56 += 1;
+                        this.refreshVisible();
+                    }
                 }
             }).catch(() => undefined).finally(() => {
                 this.pendingWaves.delete(asset.id);
@@ -44967,6 +45620,70 @@ const EN57 = {
     "محرك المعالجة الهجين 6.0": "Hybrid processing engine 6.0",
     "وضع المعالجة": "Processing mode",
     "يعالج كل إطار تصدير في نواة C++ قبل الترميز؛ بلا محرك أصلي يفشل التصدير صراحة بدل التجاهل.": "Processes every export frame in the C++ core before encoding; without a native engine the export fails explicitly instead of ignoring it.",
+    "أساسي": "Basic",
+    "اختبار 6.0.1": "Test 6.0.1",
+    "موشن": "Motion",
+    "الألوان": "Color",
+    "إخفاء العنصر": "Hide Element",
+    "إظهار العنصر": "Show Element",
+    "إعادة ضبط التحويل": "Reset Transform",
+    "إعادة ضبط اللون": "Reset Color",
+    "إلغاء عكس التشغيل": "Undo Reverse Playback",
+    "استدارة زوايا العنصر ٪": "Element Corner Radius %",
+    "الإضاءات": "Highlights",
+    "الارتفاع الفعلي": "Effective Height",
+    "الارتفاع الفعلي (بكسل)": "Effective Height (px)",
+    "البياض": "Whites",
+    "التركيب وترتيب الطبقات": "Compositing & Layer Order",
+    "الحدود والظل والتعبئة والتدرج": "Stroke, Shadow, Fill & Gradient",
+    "الدقة الأصلية": "Original Resolution",
+    "السرعة والزمن": "Speed & Time",
+    "السواد": "Blacks",
+    "الشفافية والدمج": "Opacity & Blending",
+    "الظلال": "Shadows",
+    "العرض الفعلي": "Effective Width",
+    "العرض الفعلي (بكسل)": "Effective Width (px)",
+    "القص والقناع": "Crop & Mask",
+    "الكي فريم والتخفيف": "Keyframes & Easing",
+    "المؤثرات البصرية": "Visual Effects",
+    "المحاذاة والقفل والإظهار": "Align, Lock & Show",
+    "المسار": "Track",
+    "المصدر": "Source",
+    "المعرّف": "ID",
+    "الملف": "File",
+    "الموضع والحجم والدوران": "Position, Size & Rotation",
+    "الهوية والتوقيت": "Identity & Timing",
+    "انسخ حركة عنصر أولاً": "Copy an element motion first",
+    "تخفيف كي فريم المؤشر": "Playhead Keyframe Easing",
+    "تصحيح اللون": "Color Correction",
+    "تصفير كل درجة لون هذا العنصر (قابل للتراجع)": "Reset this element color grade (undoable)",
+    "تطبيق الكي فريم وحركة الدخول/الخروج المنسوخة على هذا العنصر": "Apply the copied keyframes and in/out animation to this element",
+    "تقني وعمليات": "Technical & Operations",
+    "توسيط أفقي": "Center Horizontally",
+    "توسيط العنصر في الإطار أفقياً وعمودياً": "Center the element in the frame horizontally and vertically",
+    "توسيط عمودي": "Center Vertically",
+    "توسيط كامل": "Center",
+    "جعل X صفراً: مركز الإطار أفقياً": "Set X to zero: frame center horizontally",
+    "جعل Y صفراً: مركز الإطار عمودياً": "Set Y to zero: frame center vertically",
+    "خيارات إضافية": "More Options",
+    "خيارات حسب النوع": "Type Options",
+    "صوت العنصر": "Element Audio",
+    "عكس التشغيل": "Reverse Playback",
+    "قوالب الحركة والكاميرا": "Motion & Camera Presets",
+    "لا حركة منسوخة بعد — انسخ حركة عنصر أولاً": "No copied motion yet — copy an element motion first",
+    "لا خصائص من هذا النوع لهذا العنصر.": "No properties of this type for this element.",
+    "لصق الحركة": "Paste Motion",
+    "مدة العنصر": "Element Duration",
+    "مدة العنصر (إطار)": "Element Duration (frames)",
+    "موضع ومقياس ودوران وارتكاز إلى الافتراضي": "Position, scale, rotation and anchor to defaults",
+    "نسخ الحركة": "Copy Motion",
+    "نسخ كل كي فريم هذا العنصر وحركة دخوله وخروجه": "Copy all keyframes of this element and its in/out animation",
+    "نقل العنصر إلى المسار تحته (ترتيب الطبقات)": "Move the element to the track below (layer order)",
+    "نقل العنصر إلى المسار فوقه (ترتيب الطبقات)": "Move the element to the track above (layer order)",
+    "نهاية العنصر": "Element End",
+    "نهاية العنصر (إطار)": "Element End (frame)",
+    "العجلات والمنحنيات وLUT والكروما": "Wheels, Curves, LUT & Chroma",
+    "لُصقت الحركة على العنصر — Ctrl+Z للتراجع": "Motion pasted on the element — Ctrl+Z to undo",
 };
 
 Object.assign(__exports, { EN57 });
@@ -45273,6 +45990,425 @@ function previewHitClip59(layers, point, seqWidth, seqHeight, selectable) {
 }
 
 Object.assign(__exports, { timelinePress59, previewHitClip59 });
+};
+__modules["renderer/ui60-inspector.js"] = function (__exports) {
+const { iconElement55 } = __require("renderer/ui55-icons.js");
+const { el } = __require("renderer/panelContext.js");
+const INSPECTOR_TABS_60 = [
+    { id: 'basic', titleAr: 'أساسي', titleEn: 'Basic', icon: 'sliders' },
+    { id: 'appearance', titleAr: 'المظهر', titleEn: 'Appearance', icon: 'eye' },
+    { id: 'motion', titleAr: 'الحركة', titleEn: 'Motion', icon: 'activity' },
+    { id: 'color', titleAr: 'الألوان', titleEn: 'Color', icon: 'palette' },
+    { id: 'advanced', titleAr: 'متقدم', titleEn: 'Advanced', icon: 'layers' },
+];
+function parseInspectorTab60(value) {
+    return INSPECTOR_TABS_60.some((t) => t.id === value)
+        ? value : 'basic';
+}
+/** Collapsible groups inside each tab, in display order. */
+const INSPECTOR_GROUPS_60 = {
+    basic: [
+        { id: 'identity', titleAr: 'الهوية والتوقيت' },
+        { id: 'transform', titleAr: 'الموضع والحجم والدوران' },
+        { id: 'align', titleAr: 'المحاذاة والقفل والإظهار' },
+    ],
+    appearance: [
+        { id: 'blend', titleAr: 'الشفافية والدمج' },
+        { id: 'style', titleAr: 'الحدود والظل والتعبئة والتدرج' },
+        { id: 'crop-mask', titleAr: 'القص والقناع' },
+        { id: 'effects', titleAr: 'المؤثرات البصرية' },
+    ],
+    motion: [
+        { id: 'animation', titleAr: 'الحركة والانتقال' },
+        { id: 'keyframes', titleAr: 'الكي فريم والتخفيف' },
+        { id: 'presets', titleAr: 'قوالب الحركة والكاميرا' },
+    ],
+    color: [
+        { id: 'grade', titleAr: 'تصحيح اللون' },
+        { id: 'color-tools', titleAr: 'العجلات والمنحنيات وLUT والكروما' },
+    ],
+    advanced: [
+        { id: 'speed', titleAr: 'السرعة والزمن' },
+        { id: 'audio', titleAr: 'صوت العنصر' },
+        { id: 'compositing', titleAr: 'التركيب وترتيب الطبقات' },
+        { id: 'kind', titleAr: 'خيارات حسب النوع' },
+        { id: 'technical', titleAr: 'تقني وعمليات' },
+    ],
+};
+const place = (tab, group) => ({ tab, group });
+/**
+ * Where one existing control belongs, from its label + section heading.
+ * Pure and unit-tested: the distribution map in the release report is
+ * generated from these rules, not maintained by hand.
+ */
+function classifyInspectorUnit60(label, heading = '') {
+    const text = `${heading} ${label}`.trim();
+    const has = (re) => re.test(text);
+    const labelHas = (re) => re.test(label);
+    // --- section-level units (details summaries / whole sections) ---
+    if (has(/مؤثرات المقطع|فلاتر النص|تمويه\/حدة/))
+        return place('appearance', 'effects');
+    if (has(/قناع حر ومنظور|ربط طبقات/))
+        return place('advanced', 'compositing');
+    if (has(/منحنى السرعة والعكس/))
+        return place('advanced', 'speed');
+    if (has(/صوت المقطع: طبقة|مؤثرات صوت/))
+        return place('advanced', 'audio');
+    if (has(/قوالب حركة وكاميرا/))
+        return place('motion', 'presets');
+    if (has(/بيانات عنصر الموشن|معاملات المؤثر البصري|نقاط المسار/)) {
+        return place('advanced', 'kind');
+    }
+    if (has(/محاذاة وتوزيع|Align & distribute/))
+        return place('basic', 'align');
+    if (has(/نقل جماعي|Group move/))
+        return place('advanced', 'compositing');
+    if (has(/قص جماعي|Bulk trim/))
+        return place('basic', 'identity');
+    if (has(/عمليات على المحدد|Selection operations/)) {
+        return place('advanced', 'technical');
+    }
+    if (has(/مساحة اللون|فتح مساحة اللون/))
+        return place('color', 'color-tools');
+    if (has(/مساحة الحركة/))
+        return place('motion', 'keyframes');
+    if (has(/مساحة الكابشن/))
+        return place('advanced', 'kind');
+    if (has(/فتح المركّب|المصدر:/))
+        return place('advanced', 'technical');
+    // Keyframe diamond rows are labelled «الخاصية (عدد)» with no other
+    // text; they belong to Motion whatever the animated property is.
+    if (/^(الموضع|المقياس|الدوران|الشفافية|ارتكاز X|ارتكاز Y|التعريض|السطوع|التباين|التشبع|كسب الصوت|توازن الصوت|حجم الخط|لون النص|عرض الشكل|ارتفاع الشكل|لون الخلفية|موضع القناع X|موضع القناع Y|عرض القناع|ارتفاع القناع|تنعيم حواف القناع) \(\d+\)$/.test(label.trim())) {
+        return place('motion', 'keyframes');
+    }
+    // --- motion: animation presets, transitions, fades, keyframes ---
+    if (labelHas(/حركة الدخول|حركة الخروج|مدة الدخول|مدة الخروج|تخفيف الدخول|تخفيف الخروج|انتقال|اتجاه الانتقال|تلاشي الدخول|تلاشي الخروج/)) {
+        return place('motion', 'animation');
+    }
+    if (labelHas(/كي فريم|ارتكاز/))
+        return place('motion', 'keyframes');
+    // --- color grade (adjustment-clip fields + tonal + chroma) ---
+    if (labelHas(/^(السطوع|التباين|التشبع|التعريض|الحرارة|الصبغة|حيوية اللون|إزاحة الصبغة|تعتيم الحواف)|الإضاءات|الظلال|البياض|السواد|الكروما|إعادة ضبط اللون|تصفير اللون/)) {
+        return place('color', 'grade');
+    }
+    if (labelHas(/Brightness|Contrast|Saturation/))
+        return place('color', 'grade');
+    // --- appearance: opacity/blend, layer style, text style visuals ---
+    if (labelHas(/الشفافية|وضع الدمج|Opacity/))
+        return place('appearance', 'blend');
+    if (labelHas(/خيارات الدمج|لون النص|لون الحد|سماكة الحد|لون الظل|تمويه الظل|لون الخلفية|شفافية الخلفية|الحشوة|استدارة الزوايا|نوع الخلفية|اللون الأول|اللون الثاني|زاوية التدرج|أشرطة سينمائية|حركة الخلفية|فرشاة|تضبيب/)) {
+        return place('appearance', 'style');
+    }
+    if (labelHas(/قناع|القص|قص |عرض القص|ارتفاع القص/)) {
+        return place('appearance', 'crop-mask');
+    }
+    if (labelHas(/تمويه|حدة|توهج|حبيبات|انحراف لوني|بكسلة|مؤثر سينمائي|إزالة المؤثر/)) {
+        return place('appearance', 'effects');
+    }
+    // --- advanced: speed/freeze, audio ---
+    if (labelHas(/السرعة|تجميد|Speed/))
+        return place('advanced', 'speed');
+    if (labelHas(/الكسب|التوازن|^الصوت$|كتم صوت|مستوى الصوت|Gain/)) {
+        return place('advanced', 'audio');
+    }
+    // --- basic: identity/timing, transform, enable ---
+    if (labelHas(/^الاسم$|البداية|دخول المصدر|خروج المصدر|مدة العنصر|نهاية العنصر|المقطع مفعّل|تفعيل المقطع/)) {
+        return place('basic', 'identity');
+    }
+    if (labelHas(/^(X|Y) \(بكسل\)|الموضع X|الموضع Y|المقياس|إطالة|الدوران|عرض الشكل|ارتفاع الشكل|عرض الصندوق|ارتفاع الصندوق|العرض الفعلي|الارتفاع الفعلي|Scale/)) {
+        return place('basic', 'transform');
+    }
+    if (labelHas(/محاذاة|توسيط|توزيع|قفل المسار|إخفاء المسار|إظهار العنصر/)) {
+        return place('basic', 'align');
+    }
+    // --- everything else is type-specific (text/shape/motion/caption/
+    // vector/particles options, bulk copy, notes): advanced/kind, so no
+    // existing control is ever dropped by the reorganization.
+    return place('advanced', 'kind');
+}
+/** Inspector54 slider sections -> tab/group (by data-section id). */
+function inspector54SectionPlacement60(sectionId) {
+    switch (sectionId) {
+        case 'transform': return place('basic', 'transform');
+        case 'opacity': return place('appearance', 'blend');
+        case 'crop':
+        case 'mask': return place('appearance', 'crop-mask');
+        case 'effects': return place('appearance', 'effects');
+        case 'color': return place('color', 'grade');
+        case 'audio': return place('advanced', 'audio');
+        case 'speed': return place('advanced', 'speed');
+        case 'keyframes': return place('motion', 'keyframes');
+        default: return place('advanced', 'kind');
+    }
+}
+/** Keyframe props that mean something on a clip kind (paste filter). */
+function applicableMotionProps60(kind) {
+    const common = [
+        'position', 'scale', 'scaleX', 'scaleY', 'rotation', 'opacity',
+        'anchorX', 'anchorY',
+    ];
+    if (kind === 'caption')
+        return common;
+    if (kind === 'adjustment') {
+        return [...common, 'exposure', 'brightness', 'contrast', 'saturation'];
+    }
+    const visual = [
+        ...common, 'exposure', 'brightness', 'contrast', 'saturation',
+        'audioGainDb', 'audioPan', 'maskX', 'maskY', 'maskW', 'maskH',
+        'maskFeather', 'fxBlur', 'fxSharpen', 'fxGlow', 'fxGrain',
+        'fxChromatic', 'fxPixelate', 'depth',
+    ];
+    if (kind === 'text')
+        visual.push('fontSize', 'fillColor');
+    if (kind === 'shape')
+        visual.push('shapeWidth', 'shapeHeight');
+    if (kind === 'background')
+        visual.push('fillColor');
+    return visual;
+}
+const clone60 = (value) => JSON.parse(JSON.stringify(value));
+/** Snapshot a clip's motion (keyframes + in/out animation preset). */
+function copyMotion60(clip) {
+    return {
+        keyframes: clone60(clip.keyframes ?? {}),
+        ...(clip.animation ? { animation: clone60(clip.animation) } : {}),
+    };
+}
+/**
+ * Motion to apply to a target clip: keyframes filtered to props that
+ * apply to its kind (a text font-size track pasted on media would be
+ * dead data), frames clamped inside the target duration.
+ */
+function pasteMotion60(kind, data, durationFrames) {
+    const allowed = new Set(applicableMotionProps60(kind));
+    const keyframes = {};
+    for (const [prop, track] of Object.entries(data.keyframes)) {
+        if (!allowed.has(prop) || !track?.length)
+            continue;
+        const clamped = track
+            .map((kf) => ({
+            ...clone60(kf),
+            frame: Math.max(0, Math.min(Math.max(0, durationFrames - 1), Math.round(kf.frame))),
+        }))
+            .sort((a, b) => a.frame - b.frame)
+            .filter((kf, i, arr) => i === 0 || kf.frame !== arr[i - 1].frame);
+        if (clamped.length)
+            keyframes[prop] = clamped;
+    }
+    return {
+        keyframes,
+        ...(data.animation && kind !== 'caption' && kind !== 'adjustment'
+            ? { animation: clone60(data.animation) } : {}),
+    };
+}
+function unitLabel60(node) {
+    const label = node.querySelector('label')?.textContent?.trim();
+    if (label)
+        return label;
+    const summary = node.querySelector('summary')?.textContent?.trim();
+    if (summary)
+        return summary;
+    const aria = node.getAttribute('aria-label')?.trim();
+    if (aria)
+        return aria;
+    const button = node.querySelector('button')?.textContent?.trim();
+    if (button)
+        return button;
+    return (node.textContent ?? '').trim().slice(0, 80);
+}
+function collectUnits60(nodes) {
+    const units = [];
+    const push = (node, heading = '') => {
+        const pinnedTab = node.dataset.tab60;
+        if (pinnedTab && INSPECTOR_TABS_60.some((t) => t.id === pinnedTab)) {
+            units.push({
+                node,
+                placement: place(pinnedTab, node.dataset.group60 ?? 'kind'),
+            });
+            return;
+        }
+        units.push({
+            node, placement: classifyInspectorUnit60(unitLabel60(node), heading),
+        });
+    };
+    const walk = (node, heading) => {
+        if (node.dataset.tab60) {
+            push(node, heading);
+            return;
+        }
+        // 5.9 property groups: distribute their fields individually.
+        if (node.classList.contains('grp59')) {
+            const body = node.querySelector('.grp59-body');
+            for (const child of [...(body?.children ?? [])]) {
+                push(child, heading);
+            }
+            return;
+        }
+        // Inspector54 embedded slider sections.
+        if (node.classList.contains('ui54-inspector')) {
+            for (const child of [...node.children]) {
+                if (child.tagName === 'H3')
+                    continue; // duplicate panel title
+                if (child.classList.contains('ui55-insp-head')) {
+                    units.push({ node: child, placement: place('basic', 'align') });
+                }
+                else if (child.dataset.section) {
+                    units.push({
+                        node: child,
+                        placement: inspector54SectionPlacement60(child.dataset.section),
+                    });
+                }
+                else
+                    push(child, heading);
+            }
+            return;
+        }
+        const isSection = node.classList.contains('feature-section')
+            || node.classList.contains('inspector52')
+            || node.classList.contains('bulk59');
+        if (isSection) {
+            let currentHeading = heading;
+            for (const child of [...node.children]) {
+                if (child.tagName === 'H3' || child.tagName === 'H4') {
+                    currentHeading = child.textContent?.trim() ?? currentHeading;
+                    continue;
+                }
+                if (child.classList.contains('field-grid')) {
+                    for (const field of [...child.children]) {
+                        push(field, currentHeading);
+                    }
+                }
+                else if (child.classList.contains('ui54-inspector')) {
+                    walk(child, currentHeading);
+                }
+                else {
+                    push(child, currentHeading);
+                }
+            }
+            return;
+        }
+        if (node.classList.contains('field-grid')) {
+            for (const field of [...node.children]) {
+                push(field, heading);
+            }
+            return;
+        }
+        push(node, heading);
+    };
+    for (const node of nodes)
+        walk(node, '');
+    return units;
+}
+/**
+ * Build the five-tab shell and move `nodes` (existing inspector
+ * controls, already wired) into collapsible groups inside the tabs.
+ * The active tab's panel is the only visible one; tab buttons carry
+ * SVG icons + titles and full tablist keyboard support.
+ */
+function buildInspectorTabs60(nodes, host) {
+    const units = collectUnits60(nodes);
+    const root = el('div', 'insp60');
+    const tablist = el('div', 'insp60-tabs');
+    tablist.setAttribute('role', 'tablist');
+    tablist.setAttribute('aria-label', 'الخصائص');
+    const panels = el('div', 'insp60-panels');
+    const buttons = new Map();
+    const panelEls = new Map();
+    const activate = (tab, focus = false) => {
+        for (const def of INSPECTOR_TABS_60) {
+            const on = def.id === tab;
+            const btn = buttons.get(def.id);
+            btn.classList.toggle('active', on);
+            btn.setAttribute('aria-selected', String(on));
+            btn.tabIndex = on ? 0 : -1;
+            panelEls.get(def.id).hidden = !on;
+            if (on && focus)
+                btn.focus();
+        }
+    };
+    for (const def of INSPECTOR_TABS_60) {
+        const btn = el('button', 'insp60-tab');
+        btn.type = 'button';
+        btn.dataset.tab60 = def.id;
+        btn.setAttribute('role', 'tab');
+        btn.id = `insp60-tab-${def.id}`;
+        btn.setAttribute('aria-controls', `insp60-panel-${def.id}`);
+        btn.title = `${def.titleAr} ${def.titleEn}`;
+        btn.append(iconElement55(def.icon, 16), el('span', 'insp60-tab-label', def.titleAr));
+        btn.addEventListener('click', () => {
+            activate(def.id);
+            host.onTabChange(def.id);
+        });
+        btn.addEventListener('keydown', (ev) => {
+            const ids = INSPECTOR_TABS_60.map((t) => t.id);
+            const at = ids.indexOf(def.id);
+            const rtl = document.documentElement.dir === 'rtl';
+            let next = null;
+            if (ev.key === 'Home')
+                next = ids[0];
+            else if (ev.key === 'End')
+                next = ids[ids.length - 1];
+            else if (ev.key === 'ArrowRight') {
+                next = ids[(at + (rtl ? -1 : 1) + ids.length) % ids.length];
+            }
+            else if (ev.key === 'ArrowLeft') {
+                next = ids[(at + (rtl ? 1 : -1) + ids.length) % ids.length];
+            }
+            if (next) {
+                ev.preventDefault();
+                activate(next, true);
+                host.onTabChange(next);
+            }
+        });
+        buttons.set(def.id, btn);
+        tablist.append(btn);
+        const panel = el('section', 'insp60-panel');
+        panel.id = `insp60-panel-${def.id}`;
+        panel.dataset.panel60 = def.id;
+        panel.setAttribute('role', 'tabpanel');
+        panel.setAttribute('aria-labelledby', btn.id);
+        panelEls.set(def.id, panel);
+        panels.append(panel);
+    }
+    for (const def of INSPECTOR_TABS_60) {
+        const panel = panelEls.get(def.id);
+        const tabUnits = units.filter((u) => u.placement.tab === def.id);
+        if (tabUnits.length === 0) {
+            panel.append(el('p', 'hint insp60-empty', 'لا خصائص من هذا النوع لهذا العنصر.'));
+            continue;
+        }
+        const groupDefs = [...INSPECTOR_GROUPS_60[def.id]];
+        for (const u of tabUnits) {
+            if (!groupDefs.some((g) => g.id === u.placement.group)) {
+                groupDefs.push({ id: u.placement.group, titleAr: 'خيارات إضافية' });
+            }
+        }
+        let first = true;
+        for (const group of groupDefs) {
+            const groupUnits = tabUnits.filter((u) => u.placement.group === group.id);
+            if (groupUnits.length === 0)
+                continue;
+            const details = el('details', 'grp59 insp60-group');
+            details.dataset.group60 = group.id;
+            // First group of each tab starts open; the rest stay one click
+            // away with their control count on the header (no stacked wall).
+            if (first)
+                details.open = true;
+            first = false;
+            const summary = el('summary', 'grp59-head');
+            summary.append(el('span', 'grp59-title', group.titleAr), el('span', 'grp59-sum', `${groupUnits.length}`));
+            const body = el('div', 'insp60-group-body');
+            body.append(...groupUnits.map((u) => u.node));
+            details.append(summary, body);
+            panel.append(details);
+        }
+    }
+    root.append(tablist, panels);
+    activate(parseInspectorTab60(host.activeTab));
+    return root;
+}
+
+Object.assign(__exports, { INSPECTOR_TABS_60, parseInspectorTab60, INSPECTOR_GROUPS_60, classifyInspectorUnit60, inspector54SectionPlacement60, applicableMotionProps60, copyMotion60, pasteMotion60, buildInspectorTabs60 });
 };
 __modules["renderer/ui59-project-bulk.js"] = function (__exports) {
 // YOUS-PRO Studio 5.9 renderer: «إعدادات المشروع» dialog + «التعديل
