@@ -241,6 +241,10 @@ export interface ClipMask {
   x: number; y: number; w: number; h: number;
   feather: number;
   invert: boolean;
+  /** 6.0.1 rounded corners for rect masks: radius as a fraction
+   *  (0..0.5) of the layer's smaller dimension. Absent = 0, so masks
+   *  saved before it load and render unchanged. */
+  cornerRadius?: number;
 }
 export function defaultClipMask(): ClipMask {
   return { type: 'rect', x: 0.1, y: 0.1, w: 0.8, h: 0.8, feather: 0, invert: false };

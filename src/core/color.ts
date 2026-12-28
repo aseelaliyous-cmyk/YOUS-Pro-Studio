@@ -15,6 +15,8 @@
  *                   (t = temperature clamped to -1..1; positive = warmer)
  *      tint:        r *= 1 + 0.10*t, g *= 1 - 0.25*t, b *= 1 + 0.10*t
  *                   (t = tint clamped to -1..1; positive = magenta)
+ *  4b. tonal ranges: highlights/shadows/whites/blacks (-1..1, absent=0)
+ *      as luma-weighted additive offsets (see applyGradePixel).
  *   5. lift/gamma/gain per channel (ASC-CDL style):
  *                   c = pow(max(c * gain + lift, 0), 1 / gamma)
  *                   (lift 0, gamma 1, gain 1 = neutral; gamma > 1 brightens
@@ -64,6 +66,9 @@ export interface ColorGrade {
   enabled: boolean;
   exposure: number; brightness: number; contrast: number; saturation: number; vibrance: number;
   temperature: number; tint: number; hue: number;
+  /** 6.0.1 inspector tonal ranges, each -1..1, absent/0 = neutral.
+   *  Optional so projects saved before them load unchanged. */
+  highlights?: number; shadows?: number; whites?: number; blacks?: number;
   lift: RgbTriplet; gamma: RgbTriplet; gain: RgbTriplet;
   curves: GradeCurves;
   vignette: { amount: number; midpoint: number; feather: number };
@@ -164,6 +169,8 @@ function isIdentityGradeCore(g: ColorGrade): boolean {
   if (Math.abs(g.contrast - 1) > EPS || Math.abs(g.saturation - 1) > EPS) return false;
   if (Math.abs(g.vibrance) > EPS || Math.abs(g.temperature) > EPS) return false;
   if (Math.abs(g.tint) > EPS) return false;
+  if (Math.abs(g.highlights ?? 0) > EPS || Math.abs(g.shadows ?? 0) > EPS) return false;
+  if (Math.abs(g.whites ?? 0) > EPS || Math.abs(g.blacks ?? 0) > EPS) return false;
   const hue = ((g.hue % 360) + 360) % 360;
   if (hue > EPS && 360 - hue > EPS) return false;
   if (!tripletIs(g.lift, 0) || !tripletIs(g.gamma, 1) || !tripletIs(g.gain, 1)) return false;
@@ -646,6 +653,23 @@ export function applyGradePixel(
   r *= (1 + 0.3 * temp) * (1 + 0.1 * tint);
   g *= (1 + 0.05 * temp) * (1 - 0.25 * tint);
   b *= (1 - 0.3 * temp) * (1 + 0.1 * tint);
+
+  // 4b. Tonal ranges (6.0.1): luma-weighted additive offsets. Shadows /
+  // highlights use squared luma falloff; blacks / whites only touch the
+  // darkest / brightest quarter. Mirrored exactly in the WebGL2 shader.
+  const tonal = (v: number | undefined): number => clamp(finite(v ?? 0, 0), -1, 1);
+  const hi = tonal(grade.highlights); const sh = tonal(grade.shadows);
+  const wh = tonal(grade.whites); const bl = tonal(grade.blacks);
+  if (hi !== 0 || sh !== 0 || wh !== 0 || bl !== 0) {
+    const luma = clamp01(luma709(r, g, b));
+    const wShadows = (1 - luma) * (1 - luma);
+    const wHighlights = luma * luma;
+    const wBlacks = Math.max(0, (0.25 - luma) / 0.25) ** 2;
+    const wWhites = Math.max(0, (luma - 0.75) / 0.25) ** 2;
+    const delta = 0.35 * (sh * wShadows + hi * wHighlights)
+      + 0.25 * (bl * wBlacks + wh * wWhites);
+    r += delta; g += delta; b += delta;
+  }
 
   // 5. Lift / gamma / gain per channel.
   const lift = grade.lift;

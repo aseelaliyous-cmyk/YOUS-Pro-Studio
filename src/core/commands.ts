@@ -414,5 +414,7 @@ export function clampClipMask(mask: ClipMask): ClipMask {
     h: clampRange(mask.h, 0.01, 2),
     feather: clampRange(mask.feather, 0, 0.5),
     invert: Boolean(mask.invert),
+    ...(mask.cornerRadius !== undefined
+      ? { cornerRadius: clampRange(mask.cornerRadius, 0, 0.5) } : {}),
   };
 }

@@ -321,7 +321,8 @@ function validateLut(v: unknown, path: string): LutData {
 export function validateGrade(v: unknown, path: string): ColorGrade {
   const o = obj(v, path, ['enabled', 'exposure', 'brightness', 'contrast', 'saturation',
     'vibrance', 'temperature', 'tint', 'hue', 'lift', 'gamma', 'gain', 'curves',
-    'vignette', 'lut', 'lutPreset', 'lutIntensity', 'chroma']);
+    'vignette', 'lut', 'lutPreset', 'lutIntensity', 'chroma',
+    'highlights', 'shadows', 'whites', 'blacks']);
   const curves = obj(o.curves, `${path}.curves`, ['master', 'red', 'green', 'blue']);
   const vig = obj(o.vignette, `${path}.vignette`, ['amount', 'midpoint', 'feather']);
   const chr = obj(o.chroma, `${path}.chroma`, ['enabled', 'keyColor', 'similarity', 'smoothness', 'spill']);
@@ -357,6 +358,10 @@ export function validateGrade(v: unknown, path: string): ColorGrade {
       spill: num(chr.spill, `${path}.chroma.spill`, 0, 1),
     },
   };
+  // 6.0.1 tonal ranges: optional, absent in older projects = neutral.
+  for (const key of ['highlights', 'shadows', 'whites', 'blacks'] as const) {
+    if (o[key] !== undefined) grade[key] = num(o[key], `${path}.${key}`, -1, 1);
+  }
   if (o.lut !== undefined) grade.lut = validateLut(o.lut, `${path}.lut`);
   if (o.lutPreset !== undefined) grade.lutPreset = str(o.lutPreset, `${path}.lutPreset`, 64);
   if (o.lutIntensity !== undefined) grade.lutIntensity = num(o.lutIntensity, `${path}.lutIntensity`, 0, 1);
@@ -624,8 +629,8 @@ function validateSequenceCaptions(v: unknown, path: string): SequenceCaptions {
 }
 
 function validateClipMask(v: unknown, path: string): ClipMask {
-  const o = obj(v, path, ['type', 'x', 'y', 'w', 'h', 'feather', 'invert']);
-  return {
+  const o = obj(v, path, ['type', 'x', 'y', 'w', 'h', 'feather', 'invert', 'cornerRadius']);
+  const mask: ClipMask = {
     type: oneOf(o.type, `${path}.type`, ['rect', 'ellipse'] as const),
     x: num(o.x, `${path}.x`, -1, 2),
     y: num(o.y, `${path}.y`, -1, 2),
@@ -634,6 +639,11 @@ function validateClipMask(v: unknown, path: string): ClipMask {
     feather: num(o.feather, `${path}.feather`, 0, 0.5),
     invert: bool(o.invert, `${path}.invert`),
   };
+  // 6.0.1 rounded corners: optional, absent in older projects = sharp.
+  if (o.cornerRadius !== undefined) {
+    mask.cornerRadius = num(o.cornerRadius, `${path}.cornerRadius`, 0, 0.5);
+  }
+  return mask;
 }
 
 function validateClip(v: unknown, path: string, trackId: string): Clip {
