@@ -10,6 +10,13 @@
 
 #include "../simd/kernels.h"
 
+// __restrict__ is a GCC/Clang spelling; MSVC uses __restrict.
+#if defined(_MSC_VER)
+#define YOUS_RESTRICT __restrict
+#else
+#define YOUS_RESTRICT __restrict__
+#endif
+
 namespace yous {
 namespace {
 
@@ -122,8 +129,8 @@ void box_blur(const FrameView& src, FrameView dst, int radius,
         }
       }
       std::uint8_t* out = dst.data + dst.stride() * static_cast<std::size_t>(y);
-      const int* __restrict__ cs = col_sum.data();
-      std::uint8_t* __restrict__ o = out;
+      const int* YOUS_RESTRICT cs = col_sum.data();
+      std::uint8_t* YOUS_RESTRICT o = out;
       for (int i = 0; i < w * 4; ++i)
         o[i] = static_cast<std::uint8_t>(
             static_cast<float>(cs[i] + half_window) * inv_window);
@@ -135,9 +142,9 @@ void box_blur(const FrameView& src, FrameView dst, int radius,
             tmp_view.data +
             tmp_view.stride() *
                 static_cast<std::size_t>(clampi(y + radius + 1, 0, h - 1));
-        int* __restrict__ cs = col_sum.data();
-        const std::uint8_t* __restrict__ a = add;
-        const std::uint8_t* __restrict__ b = sub;
+        int* YOUS_RESTRICT cs = col_sum.data();
+        const std::uint8_t* YOUS_RESTRICT a = add;
+        const std::uint8_t* YOUS_RESTRICT b = sub;
         for (int i = 0; i < w * 4; ++i) cs[i] += a[i] - b[i];
       }
     }
