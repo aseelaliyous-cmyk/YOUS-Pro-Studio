@@ -43,9 +43,16 @@ function Invoke-Step {
     )
     Write-Host ""
     Write-Host "==> $Name"
+    Write-Host "::notice title=Windows build step::$Name"
     $global:LASTEXITCODE = 0
-    & $Command
+    try {
+        & $Command
+    } catch {
+        Write-Host "::error title=Windows build step failed::$Name :: $($_.Exception.Message)"
+        throw
+    }
     if ($LASTEXITCODE -ne 0) {
+        Write-Host "::error title=Windows build step failed::$Name failed with exit code $LASTEXITCODE"
         throw "$Name failed with exit code $LASTEXITCODE"
     }
 }
@@ -182,6 +189,9 @@ try {
     } finally {
         Pop-Location
     }
+} catch {
+    Write-Host "::error title=Windows build failed::$($_.Exception.Message)"
+    throw
 } finally {
     $env:YOUS_REQUIRE_FFMPEG = $OldRequireFfmpeg
     $env:YOUS_REQUIRE_NATIVE = $OldRequireNative
