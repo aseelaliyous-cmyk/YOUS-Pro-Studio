@@ -44,16 +44,50 @@ function Invoke-Step {
     Write-Host ""
     Write-Host "==> $Name"
     Write-Host "::notice title=Windows build step::$Name"
+    # Capture step output so failure lines surface as CI annotations
+    # (the full log needs a signed-in session to read).
+    $StepLog = Join-Path $Root 'ci-step.log'
+    if (Test-Path -LiteralPath $StepLog) { Remove-Item -LiteralPath $StepLog -Force }
     $global:LASTEXITCODE = 0
-    try {
-        & $Command
-    } catch {
-        Write-Host "::error title=Windows build step failed::$Name :: $($_.Exception.Message)"
-        throw
+    $StepError = $null
+    $OldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+        $PSNativeCommandUseErrorActionPreference = $false
     }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "::error title=Windows build step failed::$Name failed with exit code $LASTEXITCODE"
-        throw "$Name failed with exit code $LASTEXITCODE"
+    try {
+        & $Command *> $StepLog
+    } catch {
+        $StepError = $_
+    } finally {
+        $ErrorActionPreference = $OldEap
+    }
+    $StepExit = $LASTEXITCODE
+    if (Test-Path -LiteralPath $StepLog) {
+        Get-Content -LiteralPath $StepLog | ForEach-Object { Write-Host $_ }
+    }
+    if ($StepError -or $StepExit -ne 0) {
+        if (Test-Path -LiteralPath $StepLog) {
+            $ErrLines = Select-String -LiteralPath $StepLog `
+                -Pattern 'error|Error|ERROR|FAILED|fatal|CMake Error|not ok|AssertionError' |
+                Select-Object -First 30
+            if (-not $ErrLines) {
+                $ErrLines = Get-Content -LiteralPath $StepLog -Tail 20 |
+                    ForEach-Object { [pscustomobject]@{ Line = $_ } }
+            }
+            foreach ($Line in $ErrLines) {
+                $Msg = "$($Line.Line)".Trim()
+                if ($Msg.Length -gt 300) { $Msg = $Msg.Substring(0, 300) }
+                $Msg = $Msg.Replace('%', '%25').Replace("`r", ' ').Replace("`n", ' ')
+                if ($Msg) { Write-Host "::error title=$Name output::$Msg" }
+            }
+        }
+        if ($StepError) {
+            Write-Host "::error title=Windows build step failed::$Name :: $($StepError.Exception.Message)"
+            throw $StepError
+        }
+        Write-Host "::error title=Windows build step failed::$Name failed with exit code $StepExit"
+        throw "$Name failed with exit code $StepExit"
     }
 }
 
