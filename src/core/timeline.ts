@@ -11,7 +11,7 @@ import {
   type MotionStyle, type VfxStyle, type ClipEffects, type FreeMask,
   type SkewQuad, type SpeedCurve, type AudioFxSettings, type LayerStyle59,
   type BlurBrushMask52, type VectorShape52, type ParticleStyle52,
-  type Transition52In, type CinematicPreset52,
+  type Transition52In, type CinematicPreset52, type MotionBlurSettings61,
 } from './model.js';
 import { transitionNeedsPrevious } from './effects.js';
 import {
@@ -681,6 +681,8 @@ export interface ClipPatch {
   particles52?: ParticleStyle52 | null;
   transition52?: Transition52In | null;
   cinematic52?: CinematicPreset52 | null;
+  /** 6.1 temporal motion blur (null clears back to absent/off). */
+  motionBlur?: MotionBlurSettings61 | null;
 }
 
 export function updateClipProps(state: EditorState, clipId: string, patch: ClipPatch): EditorState {
@@ -743,7 +745,7 @@ export function updateClipProps(state: EditorState, clipId: string, patch: ClipP
       if (patch.fadeOutFrames === null) delete clip.fadeOutFrames;
       else clip.fadeOutFrames = Math.round(patch.fadeOutFrames);
     }
-    const setOrClear = <K extends 'motion'|'vfx'|'effects'|'freeMask'|'skewQuad'|'speedCurve'|'audioFx'|'blurBrush'|'vectorShape'|'particles52'|'transition52'|'cinematic52'|'layerStyle'>(
+    const setOrClear = <K extends 'motion'|'vfx'|'effects'|'freeMask'|'skewQuad'|'speedCurve'|'audioFx'|'blurBrush'|'vectorShape'|'particles52'|'transition52'|'cinematic52'|'layerStyle'|'motionBlur'>(
       key: K, value: Clip[K] | null | undefined,
     ): void => {
       if (value === undefined) return;
@@ -763,6 +765,7 @@ export function updateClipProps(state: EditorState, clipId: string, patch: ClipP
     setOrClear('transition52', patch.transition52);
     setOrClear('cinematic52', patch.cinematic52);
     setOrClear('layerStyle', patch.layerStyle);
+    setOrClear('motionBlur', patch.motionBlur);
     if (patch.parentClipId !== undefined) {
       if (patch.parentClipId === null) delete clip.parentClipId;
       else clip.parentClipId = patch.parentClipId;

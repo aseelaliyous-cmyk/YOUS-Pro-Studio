@@ -68,6 +68,57 @@ export interface ChromaticEffect {
 }
 export interface PixelateEffect { enabled: boolean; /** Block size, px (1 = off). */ blockSizePx: number; }
 
+/** 6.1 directional (motion) blur: box average along a straight line. */
+export interface DirectionalBlurEffect {
+  enabled: boolean;
+  /** Direction of the smear, degrees (0 = right, y-down clockwise). */
+  angleDeg: number;
+  /** Half-length of the smear, px (0 = off). */
+  distancePx: number;
+}
+/** 6.1 lens distortion: radial remap r' = r(1+strength*r^2)/zoom,
+ *  r in units of half the smaller frame dimension. strength > 0 samples
+ *  farther out (pincushion look), < 0 samples inward (barrel look). */
+export interface LensEffect {
+  enabled: boolean;
+  strength: number; // -1..1
+  zoom: number; // 0.5..2
+}
+/** 6.1 noise: mix toward deterministic random gray/color per cell.
+ *  Distinct from grain (additive luminance swing): amount 1 replaces the
+ *  picture with static. Same seed+frame determinism as grain. */
+export interface NoiseEffect {
+  enabled: boolean;
+  amount: number; // 0..1 mix
+  sizePx: number; // cell size 1..16
+  seed: number; // uint32
+  monochrome: boolean;
+}
+/** 6.1 distortion: 'wave' offsets perpendicular to angleDeg by
+ *  amount*sin(2pi*along/wavelength); 'swirl' rotates around the centre
+ *  by amount degrees with a smooth radial falloff. amount is px for
+ *  wave, degrees for swirl. */
+export interface DistortionEffect {
+  enabled: boolean;
+  mode: 'wave' | 'swirl';
+  amount: number; // -180..180 (px | deg by mode)
+  wavelengthPx: number; // wave only, 8..512
+  angleDeg: number; // wave direction
+}
+
+export type EffectId61 =
+  | 'pixelate' | 'blur' | 'directionalBlur' | 'lens' | 'distortion'
+  | 'sharpen' | 'chromatic' | 'glow' | 'noise' | 'grain';
+
+/** Default application order. The relative order of the six pre-6.1
+ *  effects is unchanged (pixelate, blur, sharpen, chromatic, glow,
+ *  grain); the 6.1 effects slot into the structure/detail/light flow. */
+export const DEFAULT_EFFECT_ORDER61: readonly EffectId61[] = [
+  'pixelate', 'blur', 'directionalBlur', 'lens', 'distortion',
+  'sharpen', 'chromatic', 'glow', 'noise', 'grain',
+];
+export const EFFECT_IDS61: readonly EffectId61[] = DEFAULT_EFFECT_ORDER61;
+
 export interface ClipEffects {
   blur: BlurEffect;
   sharpen: SharpenEffect;
@@ -75,6 +126,66 @@ export interface ClipEffects {
   grain: GrainEffect;
   chromatic: ChromaticEffect;
   pixelate: PixelateEffect;
+  /** 6.1 optional groups: absent = disabled with tuned defaults, so
+   *  pre-6.1 projects load and render unchanged. */
+  directionalBlur?: DirectionalBlurEffect;
+  lens?: LensEffect;
+  noise?: NoiseEffect;
+  distortion?: DistortionEffect;
+  /** 6.1 application order (subset allowed; missing ids keep their
+   *  default relative position after the listed ones). Absent = default. */
+  effectOrder?: EffectId61[];
+}
+
+/** Resolve a (possibly partial) effectOrder into a full permutation. */
+export function resolveEffectOrder61(
+  order?: readonly EffectId61[] | null,
+): EffectId61[] {
+  const out: EffectId61[] = [];
+  if (Array.isArray(order)) {
+    for (const id of order) {
+      if ((EFFECT_IDS61 as readonly string[]).includes(id) && !out.includes(id)) {
+        out.push(id);
+      }
+    }
+  }
+  for (const id of DEFAULT_EFFECT_ORDER61) if (!out.includes(id)) out.push(id);
+  return out;
+}
+
+/** True when the stored order differs from the default permutation. */
+export function hasCustomEffectOrder61(fx: ClipEffects): boolean {
+  if (!fx.effectOrder) return false;
+  const resolved = resolveEffectOrder61(fx.effectOrder);
+  return resolved.some((id, i) => id !== DEFAULT_EFFECT_ORDER61[i]);
+}
+
+/** Ids of effects currently switched on (for summaries/UI). */
+export function enabledEffectIds61(fx: ClipEffects): EffectId61[] {
+  const e = normalizeClipEffects(fx);
+  return resolveEffectOrder61(e.effectOrder).filter((id) => {
+    switch (id) {
+      case 'blur': return e.blur.enabled && e.blur.radiusPx > 0;
+      case 'sharpen': return e.sharpen.enabled && e.sharpen.amount > 0;
+      case 'glow': return e.glow.enabled && e.glow.intensity > 0;
+      case 'grain': return e.grain.enabled && e.grain.amount > 0;
+      case 'chromatic': return e.chromatic.enabled && e.chromatic.shiftPx > 0;
+      case 'pixelate': return e.pixelate.enabled && e.pixelate.blockSizePx > 1;
+      case 'directionalBlur':
+        return Boolean(e.directionalBlur?.enabled && e.directionalBlur.distancePx > 0);
+      case 'lens':
+        return Boolean(e.lens?.enabled
+          && (e.lens.strength !== 0 || e.lens.zoom !== 1));
+      case 'noise': return Boolean(e.noise?.enabled && e.noise.amount > 0);
+      case 'distortion':
+        return Boolean(e.distortion?.enabled && e.distortion.amount !== 0);
+    }
+  });
+}
+
+/** Deep clone through normalize (drops unknown fields, keeps absence). */
+export function cloneClipEffects61(fx: ClipEffects): ClipEffects {
+  return JSON.parse(JSON.stringify(normalizeClipEffects(fx))) as ClipEffects;
 }
 
 /** Slider ranges. Maxima stop before results turn ugly or slow. */
@@ -88,7 +199,27 @@ export const FX_LIMITS = {
   grainSizePx: { min: 1, max: 8 },
   chromaticShiftPx: { min: 0, max: 24 },
   pixelateBlockPx: { min: 1, max: 96 },
+  directionalDistancePx: { min: 0, max: 64 },
+  lensStrength: { min: -1, max: 1 },
+  lensZoom: { min: 0.5, max: 2 },
+  noiseAmount: { min: 0, max: 1 },
+  noiseSizePx: { min: 1, max: 16 },
+  distortionAmount: { min: -180, max: 180 },
+  distortionWavelengthPx: { min: 8, max: 512 },
 } as const;
+
+export function defaultDirectionalBlur61(): DirectionalBlurEffect {
+  return { enabled: false, angleDeg: 0, distancePx: 12 };
+}
+export function defaultLens61(): LensEffect {
+  return { enabled: false, strength: 0.35, zoom: 1 };
+}
+export function defaultNoise61(): NoiseEffect {
+  return { enabled: false, amount: 0.25, sizePx: 1, seed: 987654321, monochrome: true };
+}
+export function defaultDistortion61(): DistortionEffect {
+  return { enabled: false, mode: 'wave', amount: 8, wavelengthPx: 96, angleDeg: 0 };
+}
 
 /** All effects off, but each pre-tuned to look good when switched on. */
 export function defaultClipEffects(): ClipEffects {
@@ -102,7 +233,9 @@ export function defaultClipEffects(): ClipEffects {
   };
 }
 
-type PartialEffects = { [K in keyof ClipEffects]?: Partial<ClipEffects[K]> };
+type PartialEffects = {
+  [K in Exclude<keyof ClipEffects, 'effectOrder'>]?: Partial<NonNullable<ClipEffects[K]>>;
+} & { effectOrder?: EffectId61[] };
 
 /**
  * Coerce untrusted/partial input into a complete, in-range ClipEffects.
@@ -158,6 +291,48 @@ export function normalizeClipEffects(input?: PartialEffects | null): ClipEffects
       blockSizePx: Math.round(clamp(finiteOr(p.blockSizePx, d.pixelate.blockSizePx),
         FX_LIMITS.pixelateBlockPx.min, FX_LIMITS.pixelateBlockPx.max)),
     },
+    // 6.1 groups stay absent when absent (neutral), filled when present.
+    ...(input.directionalBlur ? {
+      directionalBlur: {
+        enabled: input.directionalBlur.enabled === true,
+        angleDeg: ((finiteOr(input.directionalBlur.angleDeg, 0) % 360) + 360) % 360,
+        distancePx: clamp(finiteOr(input.directionalBlur.distancePx, 12),
+          FX_LIMITS.directionalDistancePx.min, FX_LIMITS.directionalDistancePx.max),
+      },
+    } : {}),
+    ...(input.lens ? {
+      lens: {
+        enabled: input.lens.enabled === true,
+        strength: clamp(finiteOr(input.lens.strength, 0.35),
+          FX_LIMITS.lensStrength.min, FX_LIMITS.lensStrength.max),
+        zoom: clamp(finiteOr(input.lens.zoom, 1),
+          FX_LIMITS.lensZoom.min, FX_LIMITS.lensZoom.max),
+      },
+    } : {}),
+    ...(input.noise ? {
+      noise: {
+        enabled: input.noise.enabled === true,
+        amount: clamp(finiteOr(input.noise.amount, 0.25),
+          FX_LIMITS.noiseAmount.min, FX_LIMITS.noiseAmount.max),
+        sizePx: Math.round(clamp(finiteOr(input.noise.sizePx, 1),
+          FX_LIMITS.noiseSizePx.min, FX_LIMITS.noiseSizePx.max)),
+        seed: (finiteOr(input.noise.seed, 987654321) >>> 0),
+        monochrome: input.noise.monochrome !== false,
+      },
+    } : {}),
+    ...(input.distortion ? {
+      distortion: {
+        enabled: input.distortion.enabled === true,
+        mode: input.distortion.mode === 'swirl' ? 'swirl' as const : 'wave' as const,
+        amount: clamp(finiteOr(input.distortion.amount, 8),
+          FX_LIMITS.distortionAmount.min, FX_LIMITS.distortionAmount.max),
+        wavelengthPx: clamp(finiteOr(input.distortion.wavelengthPx, 96),
+          FX_LIMITS.distortionWavelengthPx.min, FX_LIMITS.distortionWavelengthPx.max),
+        angleDeg: ((finiteOr(input.distortion.angleDeg, 0) % 360) + 360) % 360,
+      },
+    } : {}),
+    ...(Array.isArray(input.effectOrder)
+      ? { effectOrder: resolveEffectOrder61(input.effectOrder) } : {}),
   };
 }
 
@@ -204,17 +379,72 @@ export function validateClipEffects(fx: unknown): string[] {
     && (typeof chromatic.angleDeg !== 'number' || !Number.isFinite(chromatic.angleDeg))) {
     errors.push('clip effects: chromatic.angleDeg must be finite');
   }
+  // 6.1 optional groups: absent is valid; present must be complete/bounded.
+  const opt = (
+    group: string, nums: [string, number, number][],
+  ): Record<string, unknown> | null => {
+    const g = (e as Record<string, unknown>)[group];
+    if (g === undefined) return null;
+    if (g === null || typeof g !== 'object' || Array.isArray(g)) {
+      errors.push(`clip effects: ${group} must be an object`);
+      return null;
+    }
+    const rec = g as Record<string, unknown>;
+    if (typeof rec.enabled !== 'boolean') {
+      errors.push(`clip effects: ${group}.enabled must be a boolean`);
+    }
+    for (const [field, lo, hi] of nums) {
+      const v = rec[field];
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) {
+        errors.push(`clip effects: ${group}.${field} must be within ${lo}..${hi}`);
+      }
+    }
+    return rec;
+  };
+  opt('directionalBlur', [
+    ['angleDeg', -3600, 3600],
+    ['distancePx', FX_LIMITS.directionalDistancePx.min, FX_LIMITS.directionalDistancePx.max],
+  ]);
+  opt('lens', [
+    ['strength', FX_LIMITS.lensStrength.min, FX_LIMITS.lensStrength.max],
+    ['zoom', FX_LIMITS.lensZoom.min, FX_LIMITS.lensZoom.max],
+  ]);
+  const noise = opt('noise', [
+    ['amount', FX_LIMITS.noiseAmount.min, FX_LIMITS.noiseAmount.max],
+    ['sizePx', FX_LIMITS.noiseSizePx.min, FX_LIMITS.noiseSizePx.max],
+  ]);
+  if (noise) {
+    if (!Number.isInteger(noise.seed) || (noise.seed as number) < 0
+      || (noise.seed as number) > 0xffffffff) {
+      errors.push('clip effects: noise.seed must be a uint32');
+    }
+    if (typeof noise.monochrome !== 'boolean') {
+      errors.push('clip effects: noise.monochrome must be a boolean');
+    }
+  }
+  const distortion = opt('distortion', [
+    ['amount', FX_LIMITS.distortionAmount.min, FX_LIMITS.distortionAmount.max],
+    ['wavelengthPx', FX_LIMITS.distortionWavelengthPx.min,
+      FX_LIMITS.distortionWavelengthPx.max],
+    ['angleDeg', -3600, 3600],
+  ]);
+  if (distortion && distortion.mode !== 'wave' && distortion.mode !== 'swirl') {
+    errors.push("clip effects: distortion.mode must be 'wave' or 'swirl'");
+  }
+  const order = (e as Record<string, unknown>).effectOrder;
+  if (order !== undefined) {
+    if (!Array.isArray(order) || order.length > EFFECT_IDS61.length
+      || order.some((id) => !(EFFECT_IDS61 as readonly unknown[]).includes(id))
+      || new Set(order).size !== order.length) {
+      errors.push('clip effects: effectOrder must be unique known effect ids');
+    }
+  }
   return errors;
 }
 
 /** True when applying these effects would return the frame unchanged. */
 export function isIdentityClipEffects(fx: ClipEffects): boolean {
-  return !(fx.blur.enabled && fx.blur.radiusPx > 0)
-    && !(fx.sharpen.enabled && fx.sharpen.amount > 0)
-    && !(fx.glow.enabled && fx.glow.intensity > 0)
-    && !(fx.grain.enabled && fx.grain.amount > 0)
-    && !(fx.chromatic.enabled && fx.chromatic.shiftPx > 0)
-    && !(fx.pixelate.enabled && fx.pixelate.blockSizePx > 1);
+  return enabledEffectIds61(fx).length === 0;
 }
 
 /** Hard frame-size cap for CPU pixel work (4096x4096). */
@@ -300,6 +530,27 @@ export function boxBlurRgba(
     }
   }
   return out;
+}
+
+/**
+ * 6.1 Gaussian approximation: three box passes whose radii sum (in
+ * squares) to radius^2, so total variance matches the old single box of
+ * the same radius while the kernel shape is far closer to a Gaussian
+ * (no hard square edge on impulses). Still O(w*h) via sliding windows.
+ */
+export function gaussianBlurRgba(
+  data: Uint8ClampedArray, width: number, height: number, radiusPx: number,
+): Uint8ClampedArray {
+  checkFrame(data, width, height);
+  const radius = clamp(finiteOr(radiusPx, 0), 0, 256);
+  if (radius < 0.5) return boxBlurRgba(data, width, height, radius);
+  const base = Math.max(1, Math.round(radius / Math.sqrt(3)));
+  const rest = Math.max(0, radius * radius - 2 * base * base);
+  const third = Math.max(1, Math.round(Math.sqrt(rest)));
+  let cur = boxBlurRgba(data, width, height, base);
+  cur = boxBlurRgba(cur, width, height, base);
+  cur = boxBlurRgba(cur, width, height, third);
+  return cur;
 }
 
 /** Cross-kernel sharpen: center 1+4a, orthogonal neighbors -a. Alpha kept. */
@@ -542,11 +793,157 @@ export function pixelateRgba(
   return out;
 }
 
+/** Bilinear sample of all 4 channels, edge-clamped. */
+function sampleBilinear61(
+  data: Uint8ClampedArray, width: number, height: number,
+  sx: number, sy: number, out: Float32Array,
+): void {
+  const cx = clamp(sx, 0, width - 1);
+  const cy = clamp(sy, 0, height - 1);
+  const x0 = Math.floor(cx), y0 = Math.floor(cy);
+  const x1 = Math.min(width - 1, x0 + 1), y1 = Math.min(height - 1, y0 + 1);
+  const fx = cx - x0, fy = cy - y0;
+  for (let ch = 0; ch < 4; ch++) {
+    const i00 = (y0 * width + x0) * 4 + ch;
+    const i10 = (y0 * width + x1) * 4 + ch;
+    const i01 = (y1 * width + x0) * 4 + ch;
+    const i11 = (y1 * width + x1) * 4 + ch;
+    out[ch] = (data[i00]! * (1 - fx) + data[i10]! * fx) * (1 - fy)
+      + (data[i01]! * (1 - fx) + data[i11]! * fx) * fy;
+  }
+}
+
+/** 6.1 directional blur: average of bilinear taps along the angle line,
+ *  tap spacing <= 1px so the smear has no banding. Alpha averaged too. */
+export function directionalBlurRgba(
+  data: Uint8ClampedArray, width: number, height: number,
+  opts: { angleDeg?: number; distancePx: number },
+): Uint8ClampedArray {
+  checkFrame(data, width, height);
+  const dist = clamp(finiteOr(opts.distancePx, 0), 0, 256);
+  const out = new Uint8ClampedArray(data.length);
+  if (dist < 0.5) { out.set(data); return out; }
+  const rad = (finiteOr(opts.angleDeg ?? 0, 0) * Math.PI) / 180;
+  const dx = Math.cos(rad), dy = Math.sin(rad);
+  const taps = Math.min(129, Math.max(3, Math.round(dist * 2) + 1));
+  const px = new Float32Array(4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let t = 0; t < taps; t++) {
+        const k = (t / (taps - 1) - 0.5) * 2 * dist;
+        sampleBilinear61(data, width, height, x + dx * k, y + dy * k, px);
+        r += px[0]!; g += px[1]!; b += px[2]!; a += px[3]!;
+      }
+      const i = (y * width + x) * 4;
+      out[i] = r / taps; out[i + 1] = g / taps;
+      out[i + 2] = b / taps; out[i + 3] = a / taps;
+    }
+  }
+  return out;
+}
+
+/** 6.1 lens distortion: radial remap around the frame centre. */
+export function lensDistortionRgba(
+  data: Uint8ClampedArray, width: number, height: number,
+  opts: { strength: number; zoom?: number },
+): Uint8ClampedArray {
+  checkFrame(data, width, height);
+  const strength = clamp(finiteOr(opts.strength, 0), -2, 2);
+  const zoom = clamp(finiteOr(opts.zoom ?? 1, 1), 0.1, 4);
+  const out = new Uint8ClampedArray(data.length);
+  if (strength === 0 && zoom === 1) { out.set(data); return out; }
+  const cx = (width - 1) / 2, cy = (height - 1) / 2;
+  const half = Math.max(1, Math.min(width, height) / 2);
+  const px = new Float32Array(4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const nx = (x - cx) / half, ny = (y - cy) / half;
+      const r2 = nx * nx + ny * ny;
+      const k = (1 + strength * r2) / zoom;
+      sampleBilinear61(data, width, height, cx + nx * half * k, cy + ny * half * k, px);
+      const i = (y * width + x) * 4;
+      out[i] = px[0]!; out[i + 1] = px[1]!; out[i + 2] = px[2]!; out[i + 3] = px[3]!;
+    }
+  }
+  return out;
+}
+
+/** 6.1 noise: mix toward deterministic random static (seed+frame). */
+export function noiseRgba(
+  data: Uint8ClampedArray, width: number, height: number,
+  opts: { amount: number; sizePx?: number; seed?: number; frame?: number; monochrome?: boolean },
+): Uint8ClampedArray {
+  checkFrame(data, width, height);
+  const amount = clamp(finiteOr(opts.amount, 0), 0, 1);
+  const out = new Uint8ClampedArray(data);
+  if (amount === 0) return out;
+  const size = Math.max(1, Math.round(finiteOr(opts.sizePx ?? 1, 1)));
+  const seed = (opts.seed ?? 1) >>> 0;
+  const frame = Math.trunc(finiteOr(opts.frame ?? 0, 0));
+  const mono = opts.monochrome !== false;
+  for (let y = 0; y < height; y++) {
+    const cy = Math.floor(y / size);
+    for (let x = 0; x < width; x++) {
+      const cx = Math.floor(x / size);
+      const i = (y * width + x) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        const n = (hashNoise(seed, frame, cx, cy, mono ? 0 : ch) + 1) * 127.5;
+        out[i + ch] = data[i + ch]! * (1 - amount) + n * amount;
+      }
+    }
+  }
+  return out;
+}
+
+/** 6.1 distortion: wave (sinusoidal offset) or swirl (radial rotation). */
+export function distortionRgba(
+  data: Uint8ClampedArray, width: number, height: number,
+  opts: { mode?: 'wave' | 'swirl'; amount: number; wavelengthPx?: number; angleDeg?: number },
+): Uint8ClampedArray {
+  checkFrame(data, width, height);
+  const amount = clamp(finiteOr(opts.amount, 0), -360, 360);
+  const out = new Uint8ClampedArray(data.length);
+  if (amount === 0) { out.set(data); return out; }
+  const px = new Float32Array(4);
+  if (opts.mode === 'swirl') {
+    const cx = (width - 1) / 2, cy = (height - 1) / 2;
+    const half = Math.max(1, Math.min(width, height) / 2);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const nx = (x - cx) / half, ny = (y - cy) / half;
+        const r = Math.sqrt(nx * nx + ny * ny);
+        const fall = Math.max(0, 1 - r);
+        const ang = (amount * fall * fall * Math.PI) / 180;
+        const cos = Math.cos(ang), sin = Math.sin(ang);
+        sampleBilinear61(data, width, height,
+          cx + (nx * cos - ny * sin) * half, cy + (nx * sin + ny * cos) * half, px);
+        const i = (y * width + x) * 4;
+        out[i] = px[0]!; out[i + 1] = px[1]!; out[i + 2] = px[2]!; out[i + 3] = px[3]!;
+      }
+    }
+    return out;
+  }
+  const wavelength = clamp(finiteOr(opts.wavelengthPx ?? 96, 96), 4, 4096);
+  const rad = (finiteOr(opts.angleDeg ?? 0, 0) * Math.PI) / 180;
+  const dx = Math.cos(rad), dy = Math.sin(rad);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const along = x * dx + y * dy;
+      const off = amount * Math.sin((2 * Math.PI * along) / wavelength);
+      sampleBilinear61(data, width, height, x - dy * off, y + dx * off, px);
+      const i = (y * width + x) * 4;
+      out[i] = px[0]!; out[i + 1] = px[1]!; out[i + 2] = px[2]!; out[i + 3] = px[3]!;
+    }
+  }
+  return out;
+}
+
 /**
- * Apply the enabled effects in a fixed, documented order:
- * pixelate -> blur -> sharpen -> chromatic -> glow -> grain.
- * (Structure first, detail next, light after, grain last like real film.)
- * `frame` only feeds grain animation. Identity effects return a copy.
+ * Apply the enabled effects in the clip's effectOrder (6.1; absent =
+ * DEFAULT_EFFECT_ORDER61, whose relative order for the six pre-6.1
+ * effects matches the historical fixed pipeline). `frame` feeds grain
+ * and noise animation. Identity effects return a copy.
  */
 export function applyClipEffects(
   data: Uint8ClampedArray, width: number, height: number,
@@ -557,23 +954,59 @@ export function applyClipEffects(
   let current: Uint8ClampedArray = data;
   let copied = false;
   const step = (next: Uint8ClampedArray): void => { current = next; copied = true; };
-  if (e.pixelate.enabled && e.pixelate.blockSizePx > 1) {
-    step(pixelateRgba(current, width, height, e.pixelate.blockSizePx));
-  }
-  if (e.blur.enabled && e.blur.radiusPx > 0) {
-    step(boxBlurRgba(current, width, height, e.blur.radiusPx));
-  }
-  if (e.sharpen.enabled && e.sharpen.amount > 0) {
-    step(sharpenRgba(current, width, height, e.sharpen.amount));
-  }
-  if (e.chromatic.enabled && e.chromatic.shiftPx > 0) {
-    step(chromaticRgba(current, width, height, e.chromatic));
-  }
-  if (e.glow.enabled && e.glow.intensity > 0) {
-    step(glowRgba(current, width, height, e.glow));
-  }
-  if (e.grain.enabled && e.grain.amount > 0) {
-    step(grainRgba(current, width, height, { ...e.grain, frame }));
+  for (const id of resolveEffectOrder61(e.effectOrder)) {
+    switch (id) {
+      case 'pixelate':
+        if (e.pixelate.enabled && e.pixelate.blockSizePx > 1) {
+          step(pixelateRgba(current, width, height, e.pixelate.blockSizePx));
+        }
+        break;
+      case 'blur':
+        if (e.blur.enabled && e.blur.radiusPx > 0) {
+          step(gaussianBlurRgba(current, width, height, e.blur.radiusPx));
+        }
+        break;
+      case 'directionalBlur':
+        if (e.directionalBlur?.enabled && e.directionalBlur.distancePx > 0) {
+          step(directionalBlurRgba(current, width, height, e.directionalBlur));
+        }
+        break;
+      case 'lens':
+        if (e.lens?.enabled && (e.lens.strength !== 0 || e.lens.zoom !== 1)) {
+          step(lensDistortionRgba(current, width, height, e.lens));
+        }
+        break;
+      case 'distortion':
+        if (e.distortion?.enabled && e.distortion.amount !== 0) {
+          step(distortionRgba(current, width, height, e.distortion));
+        }
+        break;
+      case 'sharpen':
+        if (e.sharpen.enabled && e.sharpen.amount > 0) {
+          step(sharpenRgba(current, width, height, e.sharpen.amount));
+        }
+        break;
+      case 'chromatic':
+        if (e.chromatic.enabled && e.chromatic.shiftPx > 0) {
+          step(chromaticRgba(current, width, height, e.chromatic));
+        }
+        break;
+      case 'glow':
+        if (e.glow.enabled && e.glow.intensity > 0) {
+          step(glowRgba(current, width, height, e.glow));
+        }
+        break;
+      case 'noise':
+        if (e.noise?.enabled && e.noise.amount > 0) {
+          step(noiseRgba(current, width, height, { ...e.noise, frame }));
+        }
+        break;
+      case 'grain':
+        if (e.grain.enabled && e.grain.amount > 0) {
+          step(grainRgba(current, width, height, { ...e.grain, frame }));
+        }
+        break;
+    }
   }
   return copied ? current : new Uint8ClampedArray(data);
 }
@@ -583,7 +1016,8 @@ export function clipEffectsCacheKey(
   fx: ClipEffects, width: number, height: number, frame = 0,
 ): string {
   const e = normalizeClipEffects(fx);
-  const grainFrame = e.grain.enabled && e.grain.amount > 0 ? Math.trunc(frame) : 0;
+  const grainFrame = (e.grain.enabled && e.grain.amount > 0)
+    || (e.noise?.enabled && e.noise.amount > 0) ? Math.trunc(frame) : 0;
   return `${width}x${height}@${grainFrame}:${JSON.stringify(e)}`;
 }
 
@@ -1294,7 +1728,10 @@ export const TEXT_FILTER_PRESETS: Record<string, TextFilterSettings> = {
 
 export type MotionPresetId =
   | 'slow-zoom-in' | 'slow-zoom-out' | 'push-in' | 'gentle-shake'
-  | 'rotate-slow' | 'pan-left' | 'pan-right' | 'camera-pan-zoom';
+  | 'rotate-slow' | 'pan-left' | 'pan-right' | 'camera-pan-zoom'
+  // 6.1 phase C additions: fade/bounce/smooth in-out/floating/camera shake.
+  | 'fade' | 'bounce' | 'smooth-entrance' | 'smooth-exit'
+  | 'floating' | 'camera-shake';
 
 export interface MotionPresetInfo {
   id: MotionPresetId;
@@ -1314,6 +1751,12 @@ export const MOTION_PRESETS: readonly MotionPresetInfo[] = [
   { id: 'pan-left', labelAr: 'انزلاق لليسار', labelEn: 'Pan left', target: 'clip', descriptionAr: 'حركة أفقية ناعمة نحو اليسار' },
   { id: 'pan-right', labelAr: 'انزلاق لليمين', labelEn: 'Pan right', target: 'clip', descriptionAr: 'حركة أفقية ناعمة نحو اليمين' },
   { id: 'camera-pan-zoom', labelAr: 'كاميرا: بان وزوم', labelEn: 'Camera pan + zoom', target: 'camera', descriptionAr: 'حركة كاميرا مركبة: انزلاق مع اقتراب' },
+  { id: 'fade', labelAr: 'تلاشي دخول', labelEn: 'Fade', target: 'clip', descriptionAr: 'ظهور تدريجي بالشفافية فقط في أول المقطع' },
+  { id: 'bounce', labelAr: 'ارتداد دخول', labelEn: 'Bounce', target: 'clip', descriptionAr: 'سقوط مع ارتدادات متناقصة حتى الاستقرار' },
+  { id: 'smooth-entrance', labelAr: 'دخول ناعم', labelEn: 'Smooth Entrance', target: 'clip', descriptionAr: 'صعود خفيف مع تلاشٍ وتكبير بسيط عند الدخول' },
+  { id: 'smooth-exit', labelAr: 'خروج ناعم', labelEn: 'Smooth Exit', target: 'clip', descriptionAr: 'نزول خفيف مع تلاشٍ وتصغير بسيط عند الخروج' },
+  { id: 'floating', labelAr: 'طفو', labelEn: 'Floating', target: 'clip', descriptionAr: 'تمايل عمودي هادئ متكرر كأنه يطفو، يبدأ وينتهي في مكانه' },
+  { id: 'camera-shake', labelAr: 'كاميرا: اهتزاز', labelEn: 'Camera Shake', target: 'camera', descriptionAr: 'اهتزاز كاميرا يدوي على التسلسل كله، حتمي قابل للتكرار' },
 ];
 
 export interface MotionPresetOptions {
@@ -1332,6 +1775,9 @@ export interface MotionPresetTracks {
   position: KeyframeTrack;
   scale: KeyframeTrack;
   rotation: KeyframeTrack;
+  /** 6.1: only presets that animate opacity carry this track; applying
+   *  a preset without it leaves the clip's opacity track untouched. */
+  opacity?: KeyframeTrack;
 }
 
 const EASE_IN_OUT: Keyframe['bezier'] = [0.42, 0, 0.58, 1];
@@ -1355,6 +1801,7 @@ export function generateMotionPreset(
   const duration = Math.round(clamp(finiteOr(options.durationFrames, 60), 2, 100000));
   const end = duration - 1;
   const width = clamp(finiteOr(options.width ?? 1920, 1920), 16, 16384);
+  const height = clamp(finiteOr(options.height ?? 1080, 1080), 16, 16384);
   const intensity = clamp(finiteOr(options.intensity ?? 1, 1), 0, 2);
   const still: MotionPresetTracks = {
     position: [kf(0, [0, 0]), kf(end, [0, 0])],
@@ -1428,6 +1875,126 @@ export function generateMotionPreset(
         scale: [kf(0, 1), kf(end, 1 + 0.15 * intensity)],
         rotation: [kf(0, 0), kf(end, 0)],
       };
+    }
+    // --- 6.1 phase C presets. Entrance/exit windows are the first/last
+    // ~25% of the clip (clamped), then the element holds; every track
+    // is ordinary editable keyframes after applying.
+    case 'fade': {
+      const win = Math.max(1, Math.min(end, Math.round(duration * 0.25), 45));
+      return {
+        ...still,
+        opacity: [
+          { frame: 0, value: 0, easing: 'bezier', bezier: [0.42, 0, 0.58, 1] },
+          kf(win, 1),
+          ...(win < end ? [kf(end, 1)] : []),
+        ],
+      };
+    }
+    case 'smooth-entrance':
+    case 'smooth-exit': {
+      const entrance = id === 'smooth-entrance';
+      const win = Math.max(1, Math.min(end, Math.round(duration * 0.25), 45));
+      const rise = height * 0.06 * intensity;
+      const easeOut: Keyframe['bezier'] = [0.16, 1, 0.3, 1];
+      const easeIn: Keyframe['bezier'] = [0.7, 0, 0.84, 0];
+      const at = (frame: number, value: number | number[]): Keyframe => ({
+        frame, value, easing: 'bezier',
+        bezier: [...(entrance ? easeOut : easeIn)] as Keyframe['bezier'],
+      });
+      if (entrance) {
+        return {
+          position: [at(0, [0, rise]), kf(win, [0, 0]),
+            ...(win < end ? [kf(end, [0, 0])] : [])],
+          scale: [at(0, 0.96), kf(win, 1), ...(win < end ? [kf(end, 1)] : [])],
+          rotation: still.rotation,
+          opacity: [at(0, 0), kf(win, 1), ...(win < end ? [kf(end, 1)] : [])],
+        };
+      }
+      const start = end - win;
+      return {
+        position: [...(start > 0 ? [kf(0, [0, 0])] : []),
+          at(start, [0, 0]), kf(end, [0, rise])],
+        scale: [...(start > 0 ? [kf(0, 1)] : []), at(start, 1), kf(end, 0.96)],
+        rotation: still.rotation,
+        opacity: [...(start > 0 ? [kf(0, 1)] : []), at(start, 1), kf(end, 0)],
+      };
+    }
+    case 'bounce': {
+      // Drop from above with decaying rebounds; ease-in on the falls,
+      // ease-out on the rises, opacity in quickly.
+      const win = Math.max(2, Math.min(end, Math.round(duration * 0.45), 75));
+      const drop = height * 0.28 * intensity;
+      const stops: [number, number][] = [
+        [0, -drop], [0.42, 0], [0.58, -drop * 0.32], [0.72, 0],
+        [0.84, -drop * 0.12], [0.93, 0], [1, 0],
+      ];
+      const position: Keyframe[] = [];
+      let lastFrame = -1;
+      stops.forEach(([frac, y], i) => {
+        const frame = Math.min(end, Math.max(lastFrame + 1,
+          Math.round(frac * win)));
+        lastFrame = frame;
+        const falling = i % 2 === 0;
+        position.push({
+          frame, value: [0, y], easing: 'bezier',
+          bezier: falling ? [0.55, 0, 0.85, 0.4] : [0.15, 0.6, 0.45, 1],
+        });
+      });
+      if (position[position.length - 1]!.frame < end) {
+        position.push(kf(end, [0, 0]));
+      }
+      const fadeWin = Math.max(1, Math.round(win * 0.3));
+      return {
+        ...still,
+        position,
+        opacity: [kf(0, 0), kf(fadeWin, 1),
+          ...(fadeWin < end ? [kf(end, 1)] : [])],
+      };
+    }
+    case 'floating': {
+      // Gentle vertical bob: quarter-period keyframes with ease-in-out
+      // segments approximate a sine; starts/ends exactly at rest so it
+      // loops cleanly. Slight horizontal drift + rotation for life.
+      const period = Math.max(24, Math.round(duration / Math.max(1,
+        Math.round(duration / 72))));
+      const ampY = height * 0.018 * intensity;
+      const ampX = width * 0.004 * intensity;
+      const position: Keyframe[] = [];
+      const rotation: Keyframe[] = [];
+      const quarter = Math.max(2, Math.round(period / 4));
+      for (let frame = 0; frame < end; frame += quarter) {
+        const phase = (2 * Math.PI * frame) / period;
+        position.push(kf(frame, [
+          Math.sin(phase * 0.5) * ampX || 0, -Math.sin(phase) * ampY || 0,
+        ]));
+        rotation.push(kf(frame, Math.sin(phase) * 1.2 * intensity));
+      }
+      position.push(kf(end, [0, 0]));
+      rotation.push(kf(end, 0));
+      return { position, scale: still.scale, rotation };
+    }
+    case 'camera-shake': {
+      // Stronger sibling of gentle-shake, written to camera tracks.
+      const seed = (options.seed ?? 11) >>> 0;
+      const amp = width * 0.009 * intensity;
+      const step = Math.max(2, Math.round(duration / 30));
+      const position: Keyframe[] = [kf(0, [0, 0], 'linear')];
+      for (let frame = step; frame < end; frame += step) {
+        const envelope = Math.sin((Math.PI * frame) / end);
+        position.push(kf(frame, [
+          hashNoise(seed, frame, 5, 0, 0) * amp * envelope,
+          hashNoise(seed, frame, 6, 0, 0) * amp * 0.75 * envelope,
+        ], 'linear'));
+      }
+      position.push(kf(end, [0, 0], 'linear'));
+      const rotation: Keyframe[] = position.map((k) => kf(
+        k.frame, hashNoise(seed, k.frame, 7, 0, 0) * 0.9 * intensity
+          * Math.sin((Math.PI * k.frame) / Math.max(1, end)),
+        'linear',
+      ));
+      rotation[0] = kf(0, 0, 'linear');
+      rotation[rotation.length - 1] = kf(end, 0, 'linear');
+      return { ...still, position, rotation };
     }
     default:
       return still;
@@ -1604,6 +2171,75 @@ export interface LayerStyle59 {
   colorOverlay: LayerColorOverlay59;
   gradientOverlay: LayerGradientOverlay59;
   outerGlow: LayerOuterGlow59;
+  /** 6.1 optional parts: absent = off, pre-6.1 projects unchanged.
+   *  Gradient *fill* is the gradientOverlay above (tint inside the
+   *  silhouette; shape stickers are PNGs so overlay is the honest fill),
+   *  and text keeps its own gradient filter. */
+  dropShadow?: LayerDropShadow61;
+  innerShadow?: LayerInnerShadow61;
+  /** Additional drop shadows painted under dropShadow (max 4). */
+  shadows?: LayerDropShadow61[];
+  gradientStroke?: LayerGradientStroke61;
+}
+
+/** 6.1 drop shadow. offsetX/offsetY (sequence px) are canonical;
+ *  angle/distance are derived views of the same vector. */
+export interface LayerDropShadow61 {
+  enabled: boolean; color: string;
+  offsetX: number; offsetY: number;
+  blurPx: number; spreadPx: number; opacity: number;
+}
+export interface LayerInnerShadow61 {
+  enabled: boolean; color: string;
+  offsetX: number; offsetY: number;
+  blurPx: number; opacity: number;
+}
+export interface LayerGradientStroke61 {
+  enabled: boolean; color1: string; color2: string;
+  angleDeg: number; sizePx: number; opacity: number;
+}
+export const MAX_LAYER_SHADOWS61 = 4;
+export const LAYER_SHADOW_LIMITS61 = {
+  offsetPx: { min: -256, max: 256 },
+  blurPx: { min: 0, max: 128 },
+  spreadPx: { min: 0, max: 64 },
+} as const;
+export function defaultDropShadow61(): LayerDropShadow61 {
+  return {
+    enabled: false, color: '#000000', offsetX: 8, offsetY: 10,
+    blurPx: 12, spreadPx: 0, opacity: 0.55,
+  };
+}
+export function defaultInnerShadow61(): LayerInnerShadow61 {
+  return {
+    enabled: false, color: '#000000', offsetX: 4, offsetY: 6,
+    blurPx: 10, opacity: 0.5,
+  };
+}
+export function defaultGradientStroke61(): LayerGradientStroke61 {
+  return {
+    enabled: false, color1: '#2563eb', color2: '#f59e0b',
+    angleDeg: 90, sizePx: 6, opacity: 1,
+  };
+}
+/** Angle (deg, 0=right, y-down) + distance view of a shadow offset. */
+export function shadowAngleDistance61(
+  sh: Pick<LayerDropShadow61, 'offsetX' | 'offsetY'>,
+): { angleDeg: number; distancePx: number } {
+  const distancePx = Math.hypot(sh.offsetX, sh.offsetY);
+  const angleDeg = distancePx === 0 ? 0
+    : ((Math.atan2(sh.offsetY, sh.offsetX) * 180) / Math.PI + 360) % 360;
+  return { angleDeg, distancePx };
+}
+export function shadowOffsetFromAngle61(
+  angleDeg: number, distancePx: number,
+): { offsetX: number; offsetY: number } {
+  const rad = (angleDeg * Math.PI) / 180;
+  const d = clamp(finiteOr(distancePx, 0), 0, 362);
+  return {
+    offsetX: clamp(Math.cos(rad) * d, -256, 256),
+    offsetY: clamp(Math.sin(rad) * d, -256, 256),
+  };
 }
 
 export const LAYER_STYLE_LIMITS59 = {
@@ -1629,12 +2265,35 @@ const HEX59 = /^#[0-9a-fA-F]{6}$/;
 const hexOr = (v: unknown, fallback: string): string =>
   typeof v === 'string' && HEX59.test(v) ? v.toLowerCase() : fallback;
 
+function normalizeDropShadow61(
+  input: Partial<LayerDropShadow61>,
+): LayerDropShadow61 {
+  const d = defaultDropShadow61();
+  return {
+    enabled: input.enabled === true,
+    color: hexOr(input.color, d.color),
+    offsetX: clamp(finiteOr(input.offsetX, d.offsetX),
+      LAYER_SHADOW_LIMITS61.offsetPx.min, LAYER_SHADOW_LIMITS61.offsetPx.max),
+    offsetY: clamp(finiteOr(input.offsetY, d.offsetY),
+      LAYER_SHADOW_LIMITS61.offsetPx.min, LAYER_SHADOW_LIMITS61.offsetPx.max),
+    blurPx: clamp(finiteOr(input.blurPx, d.blurPx),
+      LAYER_SHADOW_LIMITS61.blurPx.min, LAYER_SHADOW_LIMITS61.blurPx.max),
+    spreadPx: clamp(finiteOr(input.spreadPx, d.spreadPx),
+      LAYER_SHADOW_LIMITS61.spreadPx.min, LAYER_SHADOW_LIMITS61.spreadPx.max),
+    opacity: clamp01(finiteOr(input.opacity, d.opacity)),
+  };
+}
+
 export function normalizeLayerStyle59(
   input?: {
     stroke?: Partial<LayerStroke59>;
     colorOverlay?: Partial<LayerColorOverlay59>;
     gradientOverlay?: Partial<LayerGradientOverlay59>;
     outerGlow?: Partial<LayerOuterGlow59>;
+    dropShadow?: Partial<LayerDropShadow61>;
+    innerShadow?: Partial<LayerInnerShadow61>;
+    shadows?: Partial<LayerDropShadow61>[];
+    gradientStroke?: Partial<LayerGradientStroke61>;
   } | null,
 ): LayerStyle59 {
   const d = defaultLayerStyle59();
@@ -1673,6 +2332,38 @@ export function normalizeLayerStyle59(
       spread: clamp01(finiteOr(o.spread, d.outerGlow.spread)),
       opacity: clamp01(finiteOr(o.opacity, d.outerGlow.opacity)),
     },
+    // 6.1 parts stay absent when absent (neutral).
+    ...(input.dropShadow
+      ? { dropShadow: normalizeDropShadow61(input.dropShadow) } : {}),
+    ...(input.innerShadow ? {
+      innerShadow: {
+        enabled: input.innerShadow.enabled === true,
+        color: hexOr(input.innerShadow.color, '#000000'),
+        offsetX: clamp(finiteOr(input.innerShadow.offsetX, 4),
+          LAYER_SHADOW_LIMITS61.offsetPx.min, LAYER_SHADOW_LIMITS61.offsetPx.max),
+        offsetY: clamp(finiteOr(input.innerShadow.offsetY, 6),
+          LAYER_SHADOW_LIMITS61.offsetPx.min, LAYER_SHADOW_LIMITS61.offsetPx.max),
+        blurPx: clamp(finiteOr(input.innerShadow.blurPx, 10),
+          LAYER_SHADOW_LIMITS61.blurPx.min, LAYER_SHADOW_LIMITS61.blurPx.max),
+        opacity: clamp01(finiteOr(input.innerShadow.opacity, 0.5)),
+      },
+    } : {}),
+    ...(Array.isArray(input.shadows) ? {
+      shadows: input.shadows.slice(0, MAX_LAYER_SHADOWS61)
+        .map((sh) => normalizeDropShadow61(sh ?? {})),
+    } : {}),
+    ...(input.gradientStroke ? {
+      gradientStroke: {
+        enabled: input.gradientStroke.enabled === true,
+        color1: hexOr(input.gradientStroke.color1, '#2563eb'),
+        color2: hexOr(input.gradientStroke.color2, '#f59e0b'),
+        angleDeg: clamp(finiteOr(input.gradientStroke.angleDeg, 90), -360, 360),
+        sizePx: clamp(finiteOr(input.gradientStroke.sizePx, 6),
+          LAYER_STYLE_LIMITS59.strokeSizePx.min,
+          LAYER_STYLE_LIMITS59.strokeSizePx.max),
+        opacity: clamp01(finiteOr(input.gradientStroke.opacity, 1)),
+      },
+    } : {}),
   };
 }
 
@@ -1718,6 +2409,51 @@ export function validateLayerStyle59(style: unknown): string[] {
     ['sizePx', 0, LAYER_STYLE_LIMITS59.glowSizePx.max],
     ['spread', 0, 1], ['opacity', 0, 1],
   ]);
+  // 6.1 optional parts: absent is valid; present must be complete.
+  const shadowNums: [string, number, number][] = [
+    ['offsetX', LAYER_SHADOW_LIMITS61.offsetPx.min, LAYER_SHADOW_LIMITS61.offsetPx.max],
+    ['offsetY', LAYER_SHADOW_LIMITS61.offsetPx.min, LAYER_SHADOW_LIMITS61.offsetPx.max],
+    ['blurPx', LAYER_SHADOW_LIMITS61.blurPx.min, LAYER_SHADOW_LIMITS61.blurPx.max],
+    ['spreadPx', LAYER_SHADOW_LIMITS61.spreadPx.min, LAYER_SHADOW_LIMITS61.spreadPx.max],
+    ['opacity', 0, 1],
+  ];
+  if (root.dropShadow !== undefined) check('dropShadow', ['color'], shadowNums);
+  if (root.innerShadow !== undefined) {
+    check('innerShadow', ['color'], shadowNums.filter(([f]) => f !== 'spreadPx'));
+  }
+  if (root.gradientStroke !== undefined) {
+    check('gradientStroke', ['color1', 'color2'], [
+      ['angleDeg', -360, 360],
+      ['sizePx', 0, LAYER_STYLE_LIMITS59.strokeSizePx.max], ['opacity', 0, 1],
+    ]);
+  }
+  if (root.shadows !== undefined) {
+    if (!Array.isArray(root.shadows) || root.shadows.length > MAX_LAYER_SHADOWS61) {
+      errors.push(`layer style: shadows must be an array of at most ${MAX_LAYER_SHADOWS61}`);
+    } else {
+      root.shadows.forEach((entry, i) => {
+        const holder: Record<string, unknown> = { [`shadows[${i}]`]: entry };
+        const part = holder[`shadows[${i}]`];
+        if (part === null || typeof part !== 'object') {
+          errors.push(`layer style: shadows[${i}] must be an object`);
+          return;
+        }
+        const rec = part as Record<string, unknown>;
+        if (typeof rec.enabled !== 'boolean') {
+          errors.push(`layer style: shadows[${i}].enabled must be boolean`);
+        }
+        if (typeof rec.color !== 'string' || !HEX59.test(rec.color)) {
+          errors.push(`layer style: shadows[${i}].color must be #rrggbb`);
+        }
+        for (const [field, lo, hi] of shadowNums) {
+          const v = rec[field];
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) {
+            errors.push(`layer style: shadows[${i}].${field} must be within ${lo}..${hi}`);
+          }
+        }
+      });
+    }
+  }
   return errors;
 }
 
@@ -1726,10 +2462,17 @@ export function isActiveLayerStyle59(
 ): boolean {
   if (!style) return false;
   const s = normalizeLayerStyle59(style);
+  const shadowOn = (sh?: LayerDropShadow61): boolean =>
+    Boolean(sh?.enabled && sh.opacity > 0);
   return (s.stroke.enabled && s.stroke.sizePx > 0 && s.stroke.opacity > 0)
     || (s.colorOverlay.enabled && s.colorOverlay.opacity > 0)
     || (s.gradientOverlay.enabled && s.gradientOverlay.opacity > 0)
-    || (s.outerGlow.enabled && s.outerGlow.sizePx > 0 && s.outerGlow.opacity > 0);
+    || (s.outerGlow.enabled && s.outerGlow.sizePx > 0 && s.outerGlow.opacity > 0)
+    || shadowOn(s.dropShadow)
+    || (s.shadows ?? []).some(shadowOn)
+    || Boolean(s.innerShadow?.enabled && s.innerShadow.opacity > 0)
+    || Boolean(s.gradientStroke?.enabled && s.gradientStroke.sizePx > 0
+      && s.gradientStroke.opacity > 0);
 }
 
 function rgb59(hex: string): [number, number, number] {
@@ -1829,7 +2572,17 @@ export function applyLayerStyleRaster59(
   const scale = Math.max(0.01, finiteOr(pxScale, 1));
   const strokePx = style.stroke.enabled ? style.stroke.sizePx * scale : 0;
   const glowPx = style.outerGlow.enabled ? style.outerGlow.sizePx * scale : 0;
-  const pad = Math.min(256, Math.ceil(Math.max(strokePx, glowPx * 1.6)));
+  const gradStrokePx = style.gradientStroke?.enabled
+    ? style.gradientStroke.sizePx * scale : 0;
+  const dropShadows = [
+    ...(style.shadows ?? []),
+    ...(style.dropShadow ? [style.dropShadow] : []),
+  ].filter((sh) => sh.enabled && sh.opacity > 0);
+  const shadowReach = dropShadows.reduce((m, sh) => Math.max(m,
+    (Math.max(Math.abs(sh.offsetX), Math.abs(sh.offsetY))
+      + sh.blurPx * 1.6 + sh.spreadPx) * scale), 0);
+  const pad = Math.min(768, Math.ceil(Math.max(
+    strokePx, gradStrokePx, glowPx * 1.6, shadowReach)));
   const W = w + pad * 2;
   const H = h + pad * 2;
   const alpha = new Float32Array(W * H);
@@ -1862,6 +2615,39 @@ export function applyLayerStyleRaster59(
       composite(i, rgb, a * style.outerGlow.opacity * (1 - alpha[i]! * 0.85));
     }
   }
+  // 6.1 drop shadows: shifted alpha, spread dilates via distance field,
+  // blur softens; painted under stroke/content, list order back-to-front
+  // (shadows[] first, then the main dropShadow on top of them).
+  const shiftedAlpha = (ox: number, oy: number, invert = false): Float32Array => {
+    const outA = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const sx = Math.round(x - ox), sy = Math.round(y - oy);
+        const v = sx < 0 || sx >= W || sy < 0 || sy >= H
+          ? 0 : alpha[sy * W + sx]!;
+        outA[y * W + x] = invert ? 1 - v : v;
+      }
+    }
+    return outA;
+  };
+  for (const sh of dropShadows) {
+    const shifted = shiftedAlpha(sh.offsetX * scale, sh.offsetY * scale);
+    let field = sh.blurPx * scale > 0.5
+      ? blurChannel59(shifted, W, H, sh.blurPx * scale * 0.75) : shifted;
+    if (sh.spreadPx * scale > 0.5) {
+      const dist = alphaDistance59(shifted, W, H);
+      const spread = sh.spreadPx * scale;
+      const dilated = new Float32Array(W * H);
+      for (let i = 0; i < W * H; i++) {
+        dilated[i] = Math.max(field[i]!, clamp01(spread + 0.5 - dist[i]!));
+      }
+      field = dilated;
+    }
+    const rgb = rgb59(sh.color);
+    for (let i = 0; i < W * H; i++) {
+      if (field[i]! > 0) composite(i, rgb, clamp01(field[i]!) * sh.opacity);
+    }
+  }
   if (strokePx > 0 && style.stroke.opacity > 0) {
     const dist = alphaDistance59(alpha, W, H);
     const rgb = rgb59(style.stroke.color);
@@ -1869,6 +2655,30 @@ export function applyLayerStyleRaster59(
       if (alpha[i]! >= 0.999) continue;
       const cover = clamp01(strokePx + 0.5 - dist[i]!);
       composite(i, rgb, cover * style.stroke.opacity * (1 - alpha[i]!));
+    }
+  }
+  if (gradStrokePx > 0 && style.gradientStroke!.opacity > 0) {
+    const gs = style.gradientStroke!;
+    const dist = alphaDistance59(alpha, W, H);
+    const rgb1 = rgb59(gs.color1);
+    const rgb2 = rgb59(gs.color2);
+    const rad = (gs.angleDeg * Math.PI) / 180;
+    const gdx = Math.cos(rad), gdy = Math.sin(rad);
+    const span = Math.max(1, Math.abs(gdx) * w + Math.abs(gdy) * h);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (alpha[i]! >= 0.999) continue;
+        const cover = clamp01(gradStrokePx + 0.5 - dist[i]!);
+        if (cover <= 0) continue;
+        const tPos = clamp01(
+          (((x - pad) - w / 2) * gdx + ((y - pad) - h / 2) * gdy) / span + 0.5);
+        composite(i, [
+          rgb1[0] + (rgb2[0] - rgb1[0]) * tPos,
+          rgb1[1] + (rgb2[1] - rgb1[1]) * tPos,
+          rgb1[2] + (rgb2[2] - rgb1[2]) * tPos,
+        ], cover * gs.opacity * (1 - alpha[i]!));
+      }
     }
   }
   const overlayRgb = style.colorOverlay.enabled
@@ -1904,6 +2714,19 @@ export function applyLayerStyleRaster59(
         b += ((grad1[2] + (grad2[2] - grad1[2]) * tPos) - b) * t;
       }
       composite((y + pad) * W + (x + pad), [r, g, b], a);
+    }
+  }
+  // 6.1 inner shadow: blurred inverted alpha, clipped to the silhouette,
+  // composited over the content so edges shade inward.
+  const inner = style.innerShadow;
+  if (inner?.enabled && inner.opacity > 0) {
+    const inv = shiftedAlpha(inner.offsetX * scale, inner.offsetY * scale, true);
+    const field = inner.blurPx * scale > 0.5
+      ? blurChannel59(inv, W, H, inner.blurPx * scale * 0.75) : inv;
+    const rgb = rgb59(inner.color);
+    for (let i = 0; i < W * H; i++) {
+      const a = alpha[i]! * clamp01(field[i]!) * inner.opacity;
+      if (a > 0) composite(i, rgb, a);
     }
   }
   const data = new Uint8ClampedArray(W * H * 4);

@@ -4,7 +4,8 @@ import {
   gradeFromAdjustment,
   type AnimatableProp, type BackgroundStyle, type CameraSettings, type CaptionStyle, type ClipMask,
   type Clip, type ClipAnimation, type ClipKeyframes, type ColorAdjust, type ColorGrade,
-  type CompressorSettings, type DuckingSettings, type EqBand, type LutData, type MasterAudio,
+  type CompressorSettings, type DuckingSettings, type EqBand, type HslSecondary,
+  type LutData, type MasterAudio,
   type MediaAsset, type Project, type Sequence, type SequenceCaptions, type SessionState,
   type ShapeStyle, type StabilizationAnalysis, type StabilizationSettings, type TextStyle,
   type Track, type TrackAudio, type TrackingAnalysis, type TrackingLink, type TransitionIn,
@@ -23,6 +24,7 @@ import {
   validateTransitionParams52, type CinematicPreset52, type Transition52Id,
 } from './content52.js';
 import { validateBlurBrushMask52, validateVectorShape52 } from './gaps52.js';
+import { normalizeMotionBlur61, validateMotionBlur61 } from './motion61.js';
 
 export class ValidationError extends Error {
   readonly code = 'VALIDATION';
@@ -305,7 +307,7 @@ function validateCurve(v: unknown, path: string): { x: number; y: number }[] {
 }
 const MAX_LUT_DATA = 64 * 64 * 64 * 3;
 function validateLut(v: unknown, path: string): LutData {
-  const o = obj(v, path, ['name', 'dimension', 'size', 'data', 'intensity']);
+  const o = obj(v, path, ['name', 'dimension', 'size', 'data', 'intensity', 'enabled', 'sourceSize']);
   const dimension = int(o.dimension, `${path}.dimension`, 1, 3);
   if (dimension !== 1 && dimension !== 3) fail(`${path}.dimension`, 'expected 1 or 3');
   const size = int(o.size, `${path}.size`, 2, dimension === 3 ? 64 : 256);
@@ -313,16 +315,40 @@ function validateLut(v: unknown, path: string): LutData {
   if (expected > MAX_LUT_DATA) fail(path, 'LUT too large');
   const data = arr(o.data, `${path}.data`, MAX_LUT_DATA).map((x, i) => num(x, `${path}.data[${i}]`, -1, 2));
   if (data.length !== expected) fail(`${path}.data`, `expected ${expected} values, got ${data.length}`);
-  return {
+  const lut: LutData = {
     name: str(o.name, `${path}.name`, 256), dimension: dimension as 1 | 3, size, data,
     intensity: num(o.intensity, `${path}.intensity`, 0, 1),
   };
+  // 6.1 optional fields; absent = enabled / stored at source size.
+  if (o.enabled !== undefined) lut.enabled = bool(o.enabled, `${path}.enabled`);
+  if (o.sourceSize !== undefined) lut.sourceSize = int(o.sourceSize, `${path}.sourceSize`, 2, 65);
+  return lut;
+}
+
+/** 6.1 HSL secondary: allowlisted range ids, bounded shifts. */
+function validateHsl(v: unknown, path: string): HslSecondary {
+  const ids = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'magenta'] as const;
+  const o = obj(v, path, ids);
+  const hsl: HslSecondary = {};
+  for (const id of ids) {
+    if (o[id] === undefined) continue;
+    const a = obj(o[id], `${path}.${id}`, ['hue', 'saturation', 'luminance', 'feather']);
+    hsl[id] = {
+      hue: num(a.hue, `${path}.${id}.hue`, -180, 180),
+      saturation: num(a.saturation, `${path}.${id}.saturation`, -1, 1),
+      luminance: num(a.luminance, `${path}.${id}.luminance`, -1, 1),
+      ...(a.feather !== undefined
+        ? { feather: num(a.feather, `${path}.${id}.feather`, 0, 1) } : {}),
+    };
+  }
+  return hsl;
 }
 export function validateGrade(v: unknown, path: string): ColorGrade {
   const o = obj(v, path, ['enabled', 'exposure', 'brightness', 'contrast', 'saturation',
     'vibrance', 'temperature', 'tint', 'hue', 'lift', 'gamma', 'gain', 'curves',
     'vignette', 'lut', 'lutPreset', 'lutIntensity', 'chroma',
-    'highlights', 'shadows', 'whites', 'blacks']);
+    'highlights', 'shadows', 'whites', 'blacks',
+    'globalWheel', 'hsl', 'lutEnabled']);
   const curves = obj(o.curves, `${path}.curves`, ['master', 'red', 'green', 'blue']);
   const vig = obj(o.vignette, `${path}.vignette`, ['amount', 'midpoint', 'feather']);
   const chr = obj(o.chroma, `${path}.chroma`, ['enabled', 'keyColor', 'similarity', 'smoothness', 'spill']);
@@ -365,6 +391,12 @@ export function validateGrade(v: unknown, path: string): ColorGrade {
   if (o.lut !== undefined) grade.lut = validateLut(o.lut, `${path}.lut`);
   if (o.lutPreset !== undefined) grade.lutPreset = str(o.lutPreset, `${path}.lutPreset`, 64);
   if (o.lutIntensity !== undefined) grade.lutIntensity = num(o.lutIntensity, `${path}.lutIntensity`, 0, 1);
+  // 6.1 optional fields; absent = neutral/enabled (older projects).
+  if (o.globalWheel !== undefined) {
+    grade.globalWheel = validateTriplet(o.globalWheel, `${path}.globalWheel`, -0.5, 0.5);
+  }
+  if (o.hsl !== undefined) grade.hsl = validateHsl(o.hsl, `${path}.hsl`);
+  if (o.lutEnabled !== undefined) grade.lutEnabled = bool(o.lutEnabled, `${path}.lutEnabled`);
   return grade;
 }
 function validateEq(v: unknown, path: string): EqBand[] {
@@ -459,6 +491,9 @@ const MASK_KEYFRAME_RANGES: Partial<Record<AnimatableProp, [number, number]>> = 
   maskX: [-1, 2], maskY: [-1, 2], maskW: [0.01, 2], maskH: [0.01, 2],
   maskFeather: [0, 0.5], fxBlur: [0, 64], fxSharpen: [0, 2], fxGlow: [0, 1],
   fxGrain: [0, 1], fxChromatic: [0, 32], fxPixelate: [1, 128], depth: [0, 1],
+  fxDirectionalBlur: [0, 64], fxDirectionalAngle: [-360, 360],
+  fxLens: [-1, 1], fxNoise: [0, 1], fxDistortion: [-180, 180],
+  fxGlowRadius: [1, 64],
 };
 
 function validateClipKeyframes(v: unknown, path: string): ClipKeyframes {
@@ -647,7 +682,7 @@ function validateClipMask(v: unknown, path: string): ClipMask {
 }
 
 function validateClip(v: unknown, path: string, trackId: string): Clip {
-  const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle']);
+  const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle', 'motionBlur']);
   const kind = oneOf(o.kind, `${path}.kind`, ['media', 'sequence', 'adjustment', 'caption', 'text', 'shape', 'background', 'motion', 'vfx', 'vector', 'particles'] as const);
   const clipTrackId = uuid(o.trackId, `${path}.trackId`);
   if (clipTrackId !== trackId) fail(`${path}.trackId`, 'does not match containing track');
@@ -763,6 +798,11 @@ function validateClip(v: unknown, path: string, trackId: string): Clip {
     if (errs.length) fail(`${path}.layerStyle`, errs[0]!);
     clip.layerStyle = normalizeLayerStyle59(o.layerStyle as never);
   }
+  if (o.motionBlur !== undefined) {
+    const errs = validateMotionBlur61(o.motionBlur);
+    if (errs.length) fail(`${path}.motionBlur`, errs[0]!);
+    clip.motionBlur = normalizeMotionBlur61(o.motionBlur as never);
+  }
   if (o.parentClipId !== undefined) clip.parentClipId = uuid(o.parentClipId, `${path}.parentClipId`);
   if (o.depth !== undefined) clip.depth = num(o.depth, `${path}.depth`, 0, 1);
   if (o.speedCurve !== undefined) {
@@ -826,7 +866,7 @@ function validateTrack(v: unknown, path: string): Track {
 }
 
 function validateSequence(v: unknown, path: string): Sequence {
-  const o = obj(v, path, ['id', 'name', 'width', 'height', 'fps', 'sampleRate', 'backgroundColor', 'tracks', 'markers', 'masterAudio', 'ducking', 'camera', 'trackingAnalyses', 'stabilizationAnalyses', 'captions']);
+  const o = obj(v, path, ['id', 'name', 'width', 'height', 'fps', 'sampleRate', 'backgroundColor', 'colorSpace', 'tracks', 'markers', 'masterAudio', 'ducking', 'camera', 'trackingAnalyses', 'stabilizationAnalyses', 'captions']);
   const markers = arr(o.markers, `${path}.markers`, MAX_MARKERS).map((m, i) => {
     const mo = obj(m, `${path}.markers[${i}]`, ['id', 'frame', 'label', 'chapter']);
     const marker: Sequence['markers'][number] = {
@@ -848,6 +888,9 @@ function validateSequence(v: unknown, path: string): Sequence {
     sampleRate: int(o.sampleRate, `${path}.sampleRate`, 8000, 192000),
     ...(o.backgroundColor !== undefined
       ? { backgroundColor: color(o.backgroundColor, `${path}.backgroundColor`) }
+      : {}),
+    ...(o.colorSpace !== undefined
+      ? { colorSpace: oneOf(o.colorSpace, `${path}.colorSpace`, ['rec709', 'srgb'] as const) }
       : {}),
     tracks: arr(o.tracks, `${path}.tracks`, MAX_TRACKS).map((t, i) => validateTrack(t, `${path}.tracks[${i}]`)),
     markers,

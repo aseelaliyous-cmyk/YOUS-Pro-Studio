@@ -106,6 +106,12 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   { id: 'panel.toggleAudio', titleAr: 'إظهار/إخفاء خلاط الصوت', titleEn: 'Toggle Audio Mixer', categoryAr: 'لوحات', keywords: 'خلاط صوت audio mixer panel', defaultBinding: null },
   { id: 'panel.toggleMotion', titleAr: 'إظهار/إخفاء لوحة الحركة', titleEn: 'Toggle Motion Panel', categoryAr: 'لوحات', keywords: 'لوحة حركة motion panel', defaultBinding: null },
   { id: 'panel.toggleCaptions', titleAr: 'إظهار/إخفاء لوحة الكابشن', titleEn: 'Toggle Captions Panel', categoryAr: 'لوحات', keywords: 'لوحة كابشن captions panel', defaultBinding: null },
+  // 6.1: Inspector five tabs on Alt+1..5 (remappable like the rest).
+  { id: 'inspector.tabBasic', titleAr: 'خصائص: الأساسي', titleEn: 'Properties: Basic Tab', categoryAr: 'الخصائص', keywords: 'خصائص تبويب اساسي inspector basic tab', defaultBinding: alt('Digit1') },
+  { id: 'inspector.tabAppearance', titleAr: 'خصائص: المظهر', titleEn: 'Properties: Appearance Tab', categoryAr: 'الخصائص', keywords: 'خصائص تبويب مظهر inspector appearance tab', defaultBinding: alt('Digit2') },
+  { id: 'inspector.tabMotion', titleAr: 'خصائص: الحركة', titleEn: 'Properties: Motion Tab', categoryAr: 'الخصائص', keywords: 'خصائص تبويب حركة inspector motion tab', defaultBinding: alt('Digit3') },
+  { id: 'inspector.tabColor', titleAr: 'خصائص: الألوان', titleEn: 'Properties: Color Tab', categoryAr: 'الخصائص', keywords: 'خصائص تبويب الوان inspector color tab', defaultBinding: alt('Digit4') },
+  { id: 'inspector.tabAdvanced', titleAr: 'خصائص: المتقدم', titleEn: 'Properties: Advanced Tab', categoryAr: 'الخصائص', keywords: 'خصائص تبويب متقدم inspector advanced tab', defaultBinding: alt('Digit5') },
   // App
   { id: 'app.commandPalette', titleAr: 'لوحة الأوامر', titleEn: 'Command Palette', categoryAr: 'تطبيق', keywords: 'اوامر بحث palette commands search', defaultBinding: mod('KeyK') },
   { id: 'app.settings', titleAr: 'الإعدادات', titleEn: 'Settings', categoryAr: 'تطبيق', keywords: 'اعدادات تفضيلات settings preferences', defaultBinding: mod('Comma') },

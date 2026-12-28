@@ -172,7 +172,7 @@ export function parseExportRequest(payload: unknown): ExportRequest {
   const allowed = ['format', 'width', 'height', 'fps', 'frameCount', 'includeAudio',
     'qualityMode', 'crf', 'videoBitrateKbps', 'audio', 'masterAudio', 'ducking', 'suggestedName', 'captionSidecar',
     'videoCodec', 'audioCodec', 'audioBitrateKbps', 'sampleRate', 'frameRateMode', 'encoderPreset',
-    'engineMode', 'nativeEnhance', 'engineThreads'];
+    'engineMode', 'nativeEnhance', 'engineThreads', 'colorSpace'];
   for (const k of Object.keys(o)) if (!allowed.includes(k)) throw new IpcError(`unknown export field: ${k}`);
   if (!['mp4','webm','gif','mov','wav','mp3'].includes(o.format as string)) throw new IpcError('export format unsupported');
   const width = finite(o.width, 'width', 16, 7680);
@@ -265,6 +265,7 @@ export function parseExportRequest(payload: unknown): ExportRequest {
     ...(o.engineMode !== undefined ? { engineMode: enumField(o.engineMode, ['auto','cpu-only','gpu-preferred','gpu-only'], 'engineMode') as ExportRequest['engineMode'] } : {}),
     ...(o.nativeEnhance !== undefined ? { nativeEnhance: enumField(o.nativeEnhance, ['none','sharpen','denoise'], 'nativeEnhance') as ExportRequest['nativeEnhance'] } : {}),
     ...(o.engineThreads !== undefined ? { engineThreads: Math.round(finite(o.engineThreads, 'engineThreads', 0, 64)) } : {}),
+    ...(o.colorSpace !== undefined ? { colorSpace: enumField(o.colorSpace, ['rec709','srgb'], 'colorSpace') as ExportRequest['colorSpace'] } : {}),
   };
 }
 

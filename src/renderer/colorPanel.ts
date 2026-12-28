@@ -10,8 +10,11 @@
 // ui54-i18n (host.locale / setLocale; Arabic default preserves 5.4).
 import {
   computeScopes, defaultColorGrade, evaluateCurve, generatedLutPresets,
-  type ColorGrade, type CurvePoint, type LutData, type RgbTriplet,
+  hslMaskWeight, HSL_RANGES, lutPresetWarning,
+  type ColorGrade, type CurvePoint, type GradeCurves, type HslRangeId,
+  type LutData, type RgbTriplet,
 } from '../core/color.js';
+import type { CurvePreset61 } from '../core/preferences.js';
 import type { Clip, Track } from '../core/model.js';
 import {
   currentReducedMotion55, t54, REDUCED_MOTION_CLASS55, type Ui54Locale,
@@ -49,6 +52,38 @@ export function wheelTriplet55(
   };
 }
 
+/**
+ * 6.1 numeric wheel fields: hue = angle of the chroma puck on the wheel
+ * (degrees, green up = 90), saturation = puck radius in wheel units
+ * (0 = centre), luminance = common (master) offset from the base.
+ * Pure + exported for tests; inverse of tripletFromWheelHsl61.
+ */
+export function wheelHsl61(
+  triplet: RgbTriplet, base: number, scale: number,
+): { hue: number; saturation: number; luminance: number } {
+  const { x, y, common } = wheelOffset55(triplet, base, scale);
+  const saturation = Math.hypot(x, y);
+  const hue = saturation <= 1e-9 ? 0 : (Math.atan2(y, x) * 180) / Math.PI;
+  return { hue, saturation, luminance: common };
+}
+
+/** Inverse of wheelHsl61; channels clamp to the validate range [min, max]
+ *  so numeric entry can reach the full range the drag puck cannot. */
+export function tripletFromWheelHsl61(
+  hue: number, saturation: number, luminance: number,
+  base: number, scale: number, min: number, max: number,
+): RgbTriplet {
+  const rad = (hue * Math.PI) / 180;
+  const nx = saturation * Math.cos(rad);
+  const ny = saturation * Math.sin(rad);
+  const clampCh = (v: number): number => Math.min(max, Math.max(min, v));
+  return {
+    r: clampCh(base + luminance + scale * nx),
+    g: clampCh(base + luminance + scale * (-0.5 * nx + 0.866 * ny)),
+    b: clampCh(base + luminance + scale * (-0.5 * nx - 0.866 * ny)),
+  };
+}
+
 export interface ColorPanelHost {
   getClip(): { track: Track; clip: Clip } | undefined;
   applyGrade(label: string, grade: ColorGrade, coalesceKey?: string): boolean;
@@ -66,6 +101,15 @@ export interface ColorPanelHost {
   loadLutFile?: (path: string) => Promise<LutData | null>;
   /** 5.5 UI locale; defaults to Arabic when the host does not provide one. */
   locale?: () => Ui54Locale;
+  /** 6.1 LUT hover preview: show this grade on the selected clip in the
+   *  preview only (no document change, no undo entry); null clears it. */
+  previewGrade?: (grade: ColorGrade | null) => void;
+  /** 6.1 saved curve presets (Preferences-backed in main.ts). */
+  curvePresets?: {
+    list(): CurvePreset61[];
+    save(name: string, curves: GradeCurves): void;
+    remove(name: string): void;
+  };
 }
 
 type ScopeKind = 'histogram' | 'waveform' | 'parade' | 'vectorscope';
@@ -92,6 +136,9 @@ export class ColorPanel {
   private alphaPreview = false;
   private picking = false;
   private scopeCanvas: HTMLCanvasElement | null = null;
+  private hslRange: HslRangeId = 'red';
+  private hslMaskCanvas: HTMLCanvasElement | null = null;
+  private curveSelectedPoint = -1;
   private lastScopeDraw = 0;
   private lutListToken = 0;
 
@@ -284,19 +331,21 @@ export class ColorPanel {
     grid.append(basic);
 
     grid.append(this.wheelsColumn(clip, apply));
+    grid.append(this.hslColumn(clip, apply));
     grid.append(this.curvesColumn(clip, apply));
     grid.append(this.lutChromaColumn(clip, apply));
     this.refreshScopes(true);
   }
 
-  private wheel(
-    label: string, triplet: RgbTriplet, base: number, scale: number,
-    onChange: (t: RgbTriplet) => void,
-  ): HTMLElement {
+  private wheel(spec: {
+    label: string; triplet: RgbTriplet; base: number; scale: number;
+    min: number; max: number;
+    get: () => RgbTriplet | undefined;
+    onChange: (t: RgbTriplet) => void;
+  }): HTMLElement {
+    const { label, triplet, base, scale, onChange } = spec;
     const wrap = el('div', 'wheel-wrap ui55-wheel-wrap');
     const wheel = el('div', 'wheel ui55-wheel');
-    // 5.5: larger, clearer wheel (styles.css .wheel is 86px; inline size
-    // wins until Lane A adopts .ui55-wheel in the design system).
     wheel.style.width = '112px';
     wheel.style.height = '112px';
     wheel.tabIndex = 0;
@@ -350,10 +399,7 @@ export class ColorPanel {
     wheel.addEventListener('dblclick', resetWheel);
     wheel.addEventListener('keydown', (e) => {
       const step = e.shiftKey ? 0.1 : 0.02;
-      const cur = wheelOffset55(
-        this.host.getClip()?.clip.grade[
-          label === 'Lift' ? 'lift' : label === 'Gamma' ? 'gamma' : 'gain'
-        ] ?? triplet, base, scale);
+      const cur = wheelOffset55(spec.get() ?? triplet, base, scale);
       let { x: nx, y: ny } = cur;
       if (e.key === 'ArrowLeft') nx -= step;
       else if (e.key === 'ArrowRight') nx += step;
@@ -368,7 +414,42 @@ export class ColorPanel {
     resetBtn.type = 'button';
     resetBtn.setAttribute('aria-label', `${this.t('color.wheelReset')} ${label}`);
     resetBtn.addEventListener('click', resetWheel);
-    wrap.append(wheel, el('div', 'ui55-wheel-label', label), readout, resetBtn);
+    // 6.1 numeric Hue/Saturation/Luminance fields (full validate range;
+    // the drag puck is the fine-control subset, see wheelsColumn scales).
+    const hsl = wheelHsl61(triplet, base, scale);
+    const numRow = el('div', 'ui61-wheel-nums');
+    numRow.dir = 'ltr';
+    const numField = (
+      short: string, ariaKey: string, value: number, step: string,
+      applyNum: (v: number) => void,
+    ): HTMLElement => {
+      const cell = el('label', 'ui61-wheel-num');
+      const input = el('input');
+      input.type = 'number';
+      input.step = step;
+      input.value = value.toFixed(2);
+      input.setAttribute('aria-label', `${label} ${this.t(ariaKey)}`);
+      input.title = `${label} ${this.t(ariaKey)}`;
+      input.addEventListener('change', () => {
+        const v = Number(input.value);
+        if (!Number.isFinite(v)) { this.render(true); return; }
+        applyNum(v);
+        this.render(true);
+      });
+      cell.append(el('span', undefined, short), input);
+      return cell;
+    };
+    const fromHsl = (h: number, sat: number, lum: number) => onChange(
+      tripletFromWheelHsl61(h, sat, lum, base, scale, spec.min, spec.max));
+    numRow.append(
+      numField('H', 'color.wheelHue', hsl.hue, '1',
+        (v) => fromHsl(v, hsl.saturation, hsl.luminance)),
+      numField('S', 'color.wheelSaturation', hsl.saturation, '0.01',
+        (v) => fromHsl(hsl.hue, Math.max(0, v), hsl.luminance)),
+      numField('L', 'color.wheelLuminance', hsl.luminance, '0.01',
+        (v) => fromHsl(hsl.hue, hsl.saturation, v)),
+    );
+    wrap.append(wheel, el('div', 'ui55-wheel-label', label), readout, numRow, resetBtn);
     return wrap;
   }
 
@@ -379,13 +460,34 @@ export class ColorPanel {
     col.append(this.sectionHead('color.wheels', 'color.wheelsHint'));
     const wheels = el('div', 'wheels');
     const g = clip.grade;
+    // 6.1 drag scales widened toward the validate ranges (lift/global
+    // ±0.5 full; gamma/gain 1.2 of the 0.2..3 / 0..3 span — the puck is
+    // chroma-only, common+chroma combine, and the numeric H/S/L fields
+    // plus master sliders reach the full validate range exactly).
     wheels.append(
-      this.wheel('Lift', g.lift, 0, 0.2,
-        (t) => apply('عجلة Lift', (x) => { x.lift = t; }, `grade:${clip.id}:lift`)),
-      this.wheel('Gamma', g.gamma, 1, 0.6,
-        (t) => apply('عجلة Gamma', (x) => { x.gamma = t; }, `grade:${clip.id}:gamma`)),
-      this.wheel('Gain', g.gain, 1, 0.6,
-        (t) => apply('عجلة Gain', (x) => { x.gain = t; }, `grade:${clip.id}:gain`)),
+      this.wheel({
+        label: 'Lift', triplet: g.lift, base: 0, scale: 0.5, min: -0.5, max: 0.5,
+        get: () => this.host.getClip()?.clip.grade.lift,
+        onChange: (t) => apply('عجلة Lift', (x) => { x.lift = t; }, `grade:${clip.id}:lift`),
+      }),
+      this.wheel({
+        label: 'Gamma', triplet: g.gamma, base: 1, scale: 1.2, min: 0.2, max: 3,
+        get: () => this.host.getClip()?.clip.grade.gamma,
+        onChange: (t) => apply('عجلة Gamma', (x) => { x.gamma = t; }, `grade:${clip.id}:gamma`),
+      }),
+      this.wheel({
+        label: 'Gain', triplet: g.gain, base: 1, scale: 1.2, min: 0, max: 3,
+        get: () => this.host.getClip()?.clip.grade.gain,
+        onChange: (t) => apply('عجلة Gain', (x) => { x.gain = t; }, `grade:${clip.id}:gain`),
+      }),
+      this.wheel({
+        label: this.t('color.wheelGlobal'),
+        triplet: g.globalWheel ?? { r: 0, g: 0, b: 0 },
+        base: 0, scale: 0.5, min: -0.5, max: 0.5,
+        get: () => this.host.getClip()?.clip.grade.globalWheel,
+        onChange: (t) => apply('عجلة Global', (x) => { x.globalWheel = t; },
+          `grade:${clip.id}:globalwheel`),
+      }),
     );
     col.append(wheels);
     const master = (label: string, t: RgbTriplet, min: number, max: number,
@@ -405,8 +507,138 @@ export class ColorPanel {
         const d = v - (x.gain.r + x.gain.g + x.gain.b) / 3;
         x.gain = { r: x.gain.r + d, g: x.gain.g + d, b: x.gain.b + d };
       }, 'gainm'),
+      master(`Global ${this.t('color.master')}`,
+        g.globalWheel ?? { r: 0, g: 0, b: 0 }, -0.5, 0.5, (x, v) => {
+          const cur = x.globalWheel ?? { r: 0, g: 0, b: 0 };
+          const d = v - (cur.r + cur.g + cur.b) / 3;
+          x.globalWheel = { r: cur.r + d, g: cur.g + d, b: cur.b + d };
+        }, 'globalm'),
     );
     return col;
+  }
+
+  /** 6.1 HSL secondary: 8 hue ranges, H/S/L + feather sliders, live
+   *  black/white mask of the selected range from preview pixels. */
+  private hslColumn(
+    clip: Clip, apply: (label: string, mutate: (g: ColorGrade) => void, coalesce?: string) => void,
+  ): HTMLElement {
+    const col = el('div', 'grade-col ui54-section');
+    col.append(this.sectionHead('color.hsl', 'color.hslHint'));
+    const rangeColors: Record<HslRangeId, string> = {
+      red: '#ff3b30', orange: '#ff9500', yellow: '#ffcc00', green: '#34c759',
+      cyan: '#32ade6', blue: '#0a84ff', purple: '#bf5af2', magenta: '#ff375f',
+    };
+    const rangeKey: Record<HslRangeId, string> = {
+      red: 'color.hslRangeRed', orange: 'color.hslRangeOrange',
+      yellow: 'color.hslRangeYellow', green: 'color.hslRangeGreen',
+      cyan: 'color.hslRangeCyan', blue: 'color.hslRangeBlue',
+      purple: 'color.hslRangePurple', magenta: 'color.hslRangeMagenta',
+    };
+    const row = el('div', 'scope-row ui61-hsl-ranges');
+    for (const { id } of HSL_RANGES) {
+      const active = this.hslRange === id;
+      const adjusted = clip.grade.hsl?.[id];
+      const isAdjusted = !!adjusted && (adjusted.hue !== 0
+        || adjusted.saturation !== 0 || adjusted.luminance !== 0);
+      const b = el('button', active ? 'active' : undefined);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(active));
+      b.setAttribute('aria-label', this.t(rangeKey[id]));
+      b.title = this.t(rangeKey[id]);
+      const dotEl = el('span', 'ui55-channel-dot');
+      dotEl.style.display = 'inline-block';
+      dotEl.style.width = '12px'; dotEl.style.height = '12px';
+      dotEl.style.borderRadius = '50%';
+      dotEl.style.background = rangeColors[id];
+      if (isAdjusted) dotEl.style.boxShadow = '0 0 0 2px var(--accent, #00c2a8)';
+      b.append(dotEl);
+      b.addEventListener('click', () => { this.hslRange = id; this.render(true); });
+      row.append(b);
+    }
+    col.append(row);
+    col.append(el('p', 'hint', this.t(rangeKey[this.hslRange])));
+    const range = this.hslRange;
+    const cur = clip.grade.hsl?.[range]
+      ?? { hue: 0, saturation: 0, luminance: 0, feather: 0.5 };
+    const setRange = (
+      label: string,
+      patch: Partial<{ hue: number; saturation: number; luminance: number; feather: number }>,
+      key: string,
+    ) => apply(label, (x) => {
+      const prev = x.hsl?.[range] ?? { hue: 0, saturation: 0, luminance: 0, feather: 0.5 };
+      x.hsl = { ...x.hsl, [range]: { ...prev, ...patch } };
+    }, `grade:${clip.id}:hsl:${range}:${key}`);
+    const fmt2 = (v: number) => v.toFixed(2);
+    col.append(
+      this.slider(this.t('color.hslHue'), cur.hue, -180, 180, 1,
+        (v) => `${Math.round(v)}°`,
+        (v) => setRange('HSL صبغة', { hue: v }, 'hue'), { defaultValue: 0 }),
+      this.slider(this.t('color.hslSaturation'), cur.saturation, -1, 1, 0.01, fmt2,
+        (v) => setRange('HSL تشبع', { saturation: v }, 'sat'), { defaultValue: 0 }),
+      this.slider(this.t('color.hslLuminance'), cur.luminance, -1, 1, 0.01, fmt2,
+        (v) => setRange('HSL إضاءة', { luminance: v }, 'lum'), { defaultValue: 0 }),
+      this.slider(this.t('color.hslFeather'), cur.feather ?? 0.5, 0, 1, 0.01, fmt2,
+        (v) => setRange('HSL نعومة', { feather: v }, 'feather'), { defaultValue: 0.5 }),
+    );
+    const actions = el('div', 'panel-actions');
+    const resetRange = el('button', undefined, this.t('color.hslResetRange'));
+    resetRange.type = 'button';
+    resetRange.addEventListener('click', () => {
+      apply('HSL تصفير نطاق', (x) => {
+        if (x.hsl) { delete x.hsl[range]; }
+      });
+      this.render(true);
+    });
+    const resetAll = el('button', undefined, this.t('color.hslResetAll'));
+    resetAll.type = 'button';
+    resetAll.addEventListener('click', () => {
+      apply('HSL تصفير الكل', (x) => { delete x.hsl; });
+      this.render(true);
+    });
+    actions.append(resetRange, resetAll);
+    col.append(actions);
+    col.append(el('h4', undefined, this.t('color.hslMask')));
+    this.hslMaskCanvas = el('canvas', 'scope-canvas ui61-hsl-mask');
+    this.hslMaskCanvas.width = 320;
+    this.hslMaskCanvas.height = 180;
+    this.hslMaskCanvas.setAttribute('role', 'img');
+    this.hslMaskCanvas.setAttribute('aria-label', this.t('color.hslMask'));
+    this.hslMaskCanvas.title = this.t('color.hslMaskHint');
+    col.append(this.hslMaskCanvas);
+    col.append(el('p', 'hint', this.t('color.hslMaskHint')));
+    this.drawHslMask();
+    return col;
+  }
+
+  /** Draw the selected range's weight mask from real preview pixels. */
+  private drawHslMask(): void {
+    const canvas = this.hslMaskCanvas;
+    if (!canvas || !canvas.isConnected) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const { width: w, height: h } = canvas;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+    const frame = this.host.getPreviewPixels();
+    if (!frame || frame.width < 1 || frame.height < 1) return;
+    const found = this.host.getClip();
+    const feather = found?.clip.grade.hsl?.[this.hslRange]?.feather ?? 0.5;
+    const img = ctx.createImageData(w, h);
+    for (let y = 0; y < h; y++) {
+      const sy = Math.min(frame.height - 1, Math.floor((y / h) * frame.height));
+      for (let x = 0; x < w; x++) {
+        const sx = Math.min(frame.width - 1, Math.floor((x / w) * frame.width));
+        const si = (sy * frame.width + sx) * 4;
+        const weight = hslMaskWeight(
+          frame.data[si]! / 255, frame.data[si + 1]! / 255,
+          frame.data[si + 2]! / 255, this.hslRange, feather);
+        const v = Math.round(weight * 255);
+        const di = (y * w + x) * 4;
+        img.data[di] = v; img.data[di + 1] = v; img.data[di + 2] = v;
+        img.data[di + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
   }
 
   private curvesColumn(
@@ -433,7 +665,11 @@ export class ColorPanel {
       dotEl.style.background = color;
       dotEl.style.marginInlineEnd = '5px';
       b.append(dotEl, document.createTextNode(label));
-      b.addEventListener('click', () => { this.curveChannel = channel; this.render(true); });
+      b.addEventListener('click', () => {
+        this.curveChannel = channel;
+        this.curveSelectedPoint = -1;
+        this.render(true);
+      });
       row.append(b);
     }
     const reset = el('button', undefined, this.t('color.curveReset'));
@@ -448,7 +684,8 @@ export class ColorPanel {
     col.append(row);
     const canvas = el('canvas', 'curve-canvas ui55-curve-canvas');
     canvas.width = 320; canvas.height = 220;
-    canvas.title = this.t('color.curvesHint');
+    canvas.tabIndex = 0;
+    canvas.title = `${this.t('color.curvesHint')} ${this.t('color.curveDeleteHint')}`;
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', this.t('color.curves'));
     col.append(canvas);
@@ -471,9 +708,25 @@ export class ColorPanel {
         ctx.fillText(String(i * 25), Math.min(w - 12, Math.max(12, (w / 4) * i)), h - 4);
         ctx.fillText(String(i * 25), 12, Math.min(h - 4, Math.max(10, h - (h / 4) * i)));
       }
-      const points = this.host.getClip()?.clip.grade.curves[this.curveChannel]
-        ?? clip.grade.curves[this.curveChannel];
-      ctx.strokeStyle = { master: '#e8eaf2', red: '#ff5a5a', green: '#3ecf8e', blue: '#5a8cff' }[this.curveChannel];
+      const allCurves = this.host.getClip()?.clip.grade.curves ?? clip.grade.curves;
+      const points = allCurves[this.curveChannel];
+      const channelColors = { master: '#e8eaf2', red: '#ff5a5a', green: '#3ecf8e', blue: '#5a8cff' };
+      // 6.1: other channels faint behind the active one.
+      ctx.lineWidth = 1;
+      for (const other of ['master', 'red', 'green', 'blue'] as const) {
+        if (other === this.curveChannel) continue;
+        ctx.strokeStyle = channelColors[other];
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath();
+        for (let px = 0; px <= w; px += 4) {
+          const y = evaluateCurve(allCurves[other], px / w);
+          if (px === 0) ctx.moveTo(px, h - y * h);
+          else ctx.lineTo(px, h - y * h);
+        }
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = channelColors[this.curveChannel];
       ctx.lineWidth = 2;
       ctx.beginPath();
       for (let px = 0; px <= w; px += 2) {
@@ -483,12 +736,13 @@ export class ColorPanel {
       }
       ctx.stroke();
       ctx.lineWidth = 1;
-      ctx.fillStyle = '#ffd34d';
-      for (const p of points) {
+      points.forEach((p, i) => {
+        ctx.fillStyle = i === this.curveSelectedPoint ? '#00c2a8' : '#ffd34d';
         ctx.beginPath();
-        ctx.arc(p.x * w, h - p.y * h, 4.5, 0, Math.PI * 2);
+        ctx.arc(p.x * w, h - p.y * h, i === this.curveSelectedPoint ? 6 : 4.5,
+          0, Math.PI * 2);
         ctx.fill();
-      }
+      });
     };
     draw();
     const toCurve = (e: PointerEvent): CurvePoint => {
@@ -498,9 +752,8 @@ export class ColorPanel {
         y: Math.min(1, Math.max(0, 1 - (e.clientY - rect.top) / rect.height)),
       };
     };
-    canvas.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      const pos = toCurve(e as unknown as PointerEvent);
+    const deletePointAt = (pos: CurvePoint): void => {
+      let removed = false;
       apply('حذف نقطة منحنى', (x) => {
         const pts = x.curves[this.curveChannel];
         let nearest = -1; let best = 0.08;
@@ -508,8 +761,30 @@ export class ColorPanel {
           const d = Math.hypot(p.x - pos.x, p.y - pos.y);
           if (d < best && i > 0 && i < pts.length - 1) { best = d; nearest = i; }
         });
-        if (nearest >= 0) pts.splice(nearest, 1);
+        if (nearest >= 0) { pts.splice(nearest, 1); removed = true; }
       });
+      if (removed) this.curveSelectedPoint = -1;
+      this.render(true);
+    };
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      deletePointAt(toCurve(e as unknown as PointerEvent));
+    });
+    // 6.1: double-click deletes the nearest interior point too.
+    canvas.addEventListener('dblclick', (e) => {
+      deletePointAt(toCurve(e as unknown as PointerEvent));
+    });
+    // 6.1: Delete/Backspace removes the selected interior point.
+    canvas.addEventListener('keydown', (e) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const pts = this.host.getClip()?.clip.grade.curves[this.curveChannel] ?? [];
+      const idx = this.curveSelectedPoint;
+      if (idx <= 0 || idx >= pts.length - 1) return;
+      e.preventDefault();
+      apply('حذف نقطة منحنى', (x) => {
+        x.curves[this.curveChannel].splice(idx, 1);
+      });
+      this.curveSelectedPoint = -1;
       this.render(true);
     });
     canvas.addEventListener('pointerdown', (e) => {
@@ -530,6 +805,7 @@ export class ColorPanel {
           dragIndex = pts.indexOf(pos);
         }
       }, `grade:${clip.id}:curve`);
+      this.curveSelectedPoint = dragIndex;
       draw();
       const move = (ev: PointerEvent) => {
         if (dragIndex < 0) return;
@@ -554,6 +830,72 @@ export class ColorPanel {
       canvas.addEventListener('pointermove', move);
       canvas.addEventListener('pointerup', up);
     });
+    col.append(el('p', 'hint', this.t('color.curveDeleteHint')));
+    // 6.1 saved curve presets (Preferences via host; absent host = no UI,
+    // never a fake control). Recall writes through applyGrade (undoable).
+    if (this.host.curvePresets) {
+      const presets = this.host.curvePresets;
+      const saveRow = el('div', 'panel-actions ui61-curve-preset-save');
+      const nameInput = el('input');
+      nameInput.type = 'text';
+      nameInput.maxLength = 40;
+      nameInput.placeholder = this.t('color.curvePresetName');
+      nameInput.setAttribute('aria-label', this.t('color.curvePresetName'));
+      const saveBtn = el('button', undefined, this.t('color.curvePresetSave'));
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', () => {
+        const name = nameInput.value.trim();
+        if (!name) {
+          this.host.status(this.t('color.curvePresetNeedName'), true);
+          return;
+        }
+        const current = this.host.getClip();
+        if (!current) return;
+        try {
+          presets.save(name, JSON.parse(
+            JSON.stringify(current.clip.grade.curves)) as GradeCurves);
+          this.host.status(`${this.t('color.curvePresetSaved')}: ${name}`);
+          this.render(true);
+        } catch (e) {
+          this.host.status(e instanceof Error ? e.message : String(e), true);
+        }
+      });
+      saveRow.append(nameInput, saveBtn);
+      col.append(saveRow);
+      const list = presets.list();
+      if (list.length === 0) {
+        col.append(el('p', 'hint', this.t('color.curvePresetNone')));
+      } else {
+        const recallRow = el('div', 'panel-actions ui61-curve-preset-recall');
+        const select = el('select');
+        select.setAttribute('aria-label', this.t('color.curvePresetApply'));
+        for (const preset of list) {
+          const opt = el('option', undefined, preset.name);
+          opt.value = preset.name;
+          select.append(opt);
+        }
+        const recallBtn = el('button', undefined, this.t('color.curvePresetApply'));
+        recallBtn.type = 'button';
+        recallBtn.addEventListener('click', () => {
+          const preset = presets.list().find((p) => p.name === select.value);
+          if (!preset) return;
+          apply('استدعاء إعداد منحنيات', (x) => {
+            x.curves = JSON.parse(JSON.stringify(preset.curves)) as GradeCurves;
+          });
+          this.curveSelectedPoint = -1;
+          this.render(true);
+        });
+        const deleteBtn = el('button', undefined, this.t('color.curvePresetDelete'));
+        deleteBtn.type = 'button';
+        deleteBtn.addEventListener('click', () => {
+          presets.remove(select.value);
+          this.host.status(`${this.t('color.curvePresetDeleted')}: ${select.value}`);
+          this.render(true);
+        });
+        recallRow.append(select, recallBtn, deleteBtn);
+        col.append(recallRow);
+      }
+    }
     return col;
   }
 
@@ -640,26 +982,78 @@ export class ColorPanel {
     const g = clip.grade;
     col.append(this.sectionHead('color.lut'));
     col.append(this.lutBrowserBlock(clip, apply));
-    const presetRow = el('div', 'field');
-    const select = el('select');
-    select.setAttribute('aria-label', this.t('color.lutPreset'));
-    const none = el('option', undefined, g.lut ? `${this.t('color.lut')}: ${g.lut.name}` : this.t('color.lutNone'));
-    none.value = '';
-    select.append(none);
-    for (const preset of generatedLutPresets()) {
-      const opt = el('option', undefined, preset.name);
-      opt.value = preset.id;
-      select.append(opt);
+    // 6.1: unknown preset id is warned about, never silently ignored.
+    const warning = lutPresetWarning(g);
+    if (warning) {
+      const warn = el('p', 'hint ui61-lut-warning', warning);
+      warn.setAttribute('role', 'alert');
+      col.append(warn);
     }
-    select.value = g.lut ? '' : (g.lutPreset ?? '');
-    select.addEventListener('change', () => {
-      apply('اختيار LUT', (x) => {
-        if (select.value) { x.lutPreset = select.value; delete x.lut; }
-        else { delete x.lutPreset; delete x.lut; }
+    // 6.1: independent LUT on/off (lut.enabled / lutEnabled, absent = on).
+    const lutEnabled = g.lut ? g.lut.enabled !== false : g.lutEnabled !== false;
+    const lutEnabledLabel = el('label', 'check-label');
+    const lutEnabledCheck = el('input');
+    lutEnabledCheck.type = 'checkbox';
+    lutEnabledCheck.checked = lutEnabled;
+    lutEnabledCheck.disabled = !g.lut && !g.lutPreset;
+    lutEnabledCheck.addEventListener('change', () => {
+      apply('تفعيل LUT', (x) => {
+        if (x.lut) x.lut.enabled = lutEnabledCheck.checked;
+        else x.lutEnabled = lutEnabledCheck.checked;
       });
       this.render(true);
     });
-    presetRow.append(el('label', undefined, this.t('color.lutPreset')), select);
+    lutEnabledLabel.append(lutEnabledCheck,
+      document.createTextNode(this.t('color.lutEnabled')));
+    col.append(lutEnabledLabel);
+    // 6.1 preset buttons with hover preview on the real frame (host
+    // previewGrade: no document change / no undo entry until click).
+    col.append(el('p', 'hint', this.t('color.lutHoverHint')));
+    const presetRow = el('div', 'panel-actions ui61-lut-presets');
+    const noneBtn = el('button', !g.lut && !g.lutPreset ? 'active' : undefined,
+      this.t('color.lutNone'));
+    noneBtn.type = 'button';
+    noneBtn.setAttribute('aria-pressed', String(!g.lut && !g.lutPreset));
+    noneBtn.addEventListener('click', () => {
+      this.host.previewGrade?.(null);
+      apply('اختيار LUT', (x) => { delete x.lutPreset; delete x.lut; });
+      this.render(true);
+    });
+    presetRow.append(noneBtn);
+    for (const preset of generatedLutPresets()) {
+      const isActive = !g.lut && g.lutPreset === preset.id;
+      const b = el('button', isActive ? 'active' : undefined, preset.name);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(isActive));
+      const preview = () => {
+        const current = this.host.getClip();
+        if (!current || !this.host.previewGrade) return;
+        const grade = cloneGrade(current.clip.grade);
+        grade.lutPreset = preset.id;
+        delete grade.lut;
+        grade.lutEnabled = true;
+        this.host.previewGrade(grade);
+      };
+      const clearPreview = () => this.host.previewGrade?.(null);
+      b.addEventListener('mouseenter', preview);
+      b.addEventListener('focus', preview);
+      b.addEventListener('mouseleave', clearPreview);
+      b.addEventListener('blur', clearPreview);
+      b.addEventListener('click', () => {
+        clearPreview();
+        apply('اختيار LUT', (x) => {
+          x.lutPreset = preset.id;
+          delete x.lut;
+          x.lutEnabled = true;
+        });
+        this.render(true);
+      });
+      presetRow.append(b);
+    }
+    if (g.lut) {
+      presetRow.append(el('span', 'hint',
+        `${this.t('color.lut')}: ${g.lut.name} (${g.lut.dimension}D ${g.lut.size})`));
+    }
     col.append(presetRow);
     const lutActions = el('div', 'panel-actions');
     const importBtn = el('button', undefined, this.t('color.lutImport'));
@@ -669,7 +1063,9 @@ export class ColorPanel {
       void this.host.importLut().then((lut) => {
         if (!lut) return;
         apply('استيراد LUT', (x) => { x.lut = lut; delete x.lutPreset; });
-        this.host.status(`استُورد LUT «${lut.name}» (${lut.dimension}D، حجم ${lut.size}) ويُحفظ داخل المشروع`);
+        this.host.status(`استُورد LUT «${lut.name}» (${lut.dimension}D، حجم ${lut.size}) ويُحفظ داخل المشروع`
+          + (lut.sourceSize && lut.sourceSize !== lut.size
+            ? ` — ${this.t('color.lutDownsampled')}` : ''));
         this.render(true);
       }).catch((e: unknown) => {
         this.host.status(e instanceof Error ? e.message : String(e), true);
@@ -679,7 +1075,7 @@ export class ColorPanel {
     clearBtn.type = 'button';
     clearBtn.disabled = !g.lut && !g.lutPreset;
     clearBtn.addEventListener('click', () => {
-      apply('إزالة LUT', (x) => { delete x.lut; delete x.lutPreset; });
+      apply('إزالة LUT', (x) => { delete x.lut; delete x.lutPreset; delete x.lutEnabled; });
       this.render(true);
     });
     lutActions.append(importBtn, clearBtn);
@@ -790,10 +1186,11 @@ export class ColorPanel {
 
   /** Redraw scopes from preview pixels (throttled; called on preview render). */
   refreshScopes(force = false): void {
-    if (!this.scopesOn || !this.scopeCanvas || !this.scopeCanvas.isConnected) return;
     const now = performance.now();
     if (!force && now - this.lastScopeDraw < 120) return;
     this.lastScopeDraw = now;
+    this.drawHslMask();
+    if (!this.scopesOn || !this.scopeCanvas || !this.scopeCanvas.isConnected) return;
     const frame = this.host.getPreviewPixels();
     const canvas = this.scopeCanvas;
     const ctx = canvas.getContext('2d')!;

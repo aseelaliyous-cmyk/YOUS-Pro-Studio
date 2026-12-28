@@ -89,7 +89,7 @@ test('index.html: every data-icon names a real icon; shell ids exist', () => {
   ]) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
   }
-  assert.match(html, /YOUS-PRO Studio 6\.0/);
+  assert.match(html, /YOUS-PRO Studio 6\.1/);
 });
 
 // ------------------------------------------------------------- work modes

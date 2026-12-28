@@ -1,5 +1,5 @@
 // Build the single-file browser trial:
-//   releases/YOUS-PRO-Studio-6.0.1-Trial-index.html
+//   releases/YOUS-PRO-Studio-6.1.0-Trial-index.html
 // Run after `npm run build` (or via `npm run build:trial`). It bundles the
 // compiled renderer+core ES modules into one inline module, embeds the
 // 137 user shape stickers and the OFL fonts as data URLs, injects the
@@ -254,7 +254,7 @@ html = html
     + 'img-src data: blob:; media-src data: blob:; font-src data:; '
     + 'connect-src blob: data:; worker-src blob:; base-uri \'none\'; form-action \'none\'">')
   .replace(/<title>YOUS-PRO Studio [^<]*<\/title>/,
-    '<title>YOUS-PRO Studio 6.0.1 — نسخة تجربة متصفح</title>')
+    '<title>YOUS-PRO Studio 6.1.0 — نسخة تجربة متصفح</title>')
   .replace('<link rel="stylesheet" href="./styles.css">',
     `<style>\n${css}\n${trialCss}\n</style>`)
   .replace('<script type="module" src="./main.js"></script>',
@@ -266,7 +266,7 @@ html = html
 
 const outDir = join(root, '..', 'releases');
 mkdirSync(outDir, { recursive: true });
-const outPath = join(outDir, 'YOUS-PRO-Studio-6.0.1-Trial-index.html');
+const outPath = join(outDir, 'YOUS-PRO-Studio-6.1.0-Trial-index.html');
 writeFileSync(outPath, html);
 const trialDir = join(outDir, 'trial');
 mkdirSync(trialDir, { recursive: true });

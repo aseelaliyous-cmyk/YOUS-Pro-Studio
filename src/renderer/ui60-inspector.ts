@@ -27,6 +27,7 @@ import type {
   AnimatableProp, Clip, ClipAnimation, ClipKeyframes, ClipKind,
 } from '../core/model.js';
 import { iconElement55, type IconName55 } from './ui55-icons.js';
+import { applicableMotionProps61 } from '../core/motion61.js';
 import { el } from './panelContext.js';
 
 export type InspectorTab60 =
@@ -64,6 +65,7 @@ export const INSPECTOR_GROUPS_60: Record<InspectorTab60,
   motion: [
     { id: 'animation', titleAr: 'الحركة والانتقال' },
     { id: 'keyframes', titleAr: 'الكي فريم والتخفيف' },
+    { id: 'motion-blur', titleAr: 'التمويه الحركي' },
     { id: 'presets', titleAr: 'قوالب الحركة والكاميرا' },
   ],
   color: [
@@ -127,6 +129,9 @@ export function classifyInspectorUnit60(
     return place('motion', 'animation');
   }
   if (labelHas(/كي فريم|ارتكاز/)) return place('motion', 'keyframes');
+  if (labelHas(/التمويه الحركي|زاوية الغالق|عينات زمنية/)) {
+    return place('motion', 'motion-blur');
+  }
 
   // --- color grade (adjustment-clip fields + tonal + chroma) ---
   if (labelHas(/^(السطوع|التباين|التشبع|التعريض|الحرارة|الصبغة|حيوية اللون|إزاحة الصبغة|تعتيم الحواف)|الإضاءات|الظلال|البياض|السواد|الكروما|إعادة ضبط اللون|تصفير اللون/)) {
@@ -192,26 +197,11 @@ export interface MotionClipboard60 {
   animation?: ClipAnimation;
 }
 
-/** Keyframe props that mean something on a clip kind (paste filter). */
+/** Keyframe props that mean something on a clip kind (paste filter).
+ *  Delegates to the core list so paste and custom motion presets
+ *  filter identically (6.1 fx props included). */
 export function applicableMotionProps60(kind: ClipKind): AnimatableProp[] {
-  const common: AnimatableProp[] = [
-    'position', 'scale', 'scaleX', 'scaleY', 'rotation', 'opacity',
-    'anchorX', 'anchorY',
-  ];
-  if (kind === 'caption') return common;
-  if (kind === 'adjustment') {
-    return [...common, 'exposure', 'brightness', 'contrast', 'saturation'];
-  }
-  const visual: AnimatableProp[] = [
-    ...common, 'exposure', 'brightness', 'contrast', 'saturation',
-    'audioGainDb', 'audioPan', 'maskX', 'maskY', 'maskW', 'maskH',
-    'maskFeather', 'fxBlur', 'fxSharpen', 'fxGlow', 'fxGrain',
-    'fxChromatic', 'fxPixelate', 'depth',
-  ];
-  if (kind === 'text') visual.push('fontSize', 'fillColor');
-  if (kind === 'shape') visual.push('shapeWidth', 'shapeHeight');
-  if (kind === 'background') visual.push('fillColor');
-  return visual;
+  return applicableMotionProps61(kind);
 }
 
 const clone60 = <T>(value: T): T =>
@@ -252,6 +242,142 @@ export function pasteMotion60(
     ...(data.animation && kind !== 'caption' && kind !== 'adjustment'
       ? { animation: clone60(data.animation) } : {}),
   };
+}
+
+// ---------------------------------------------------------- 6.1 inspector polish
+// Tooltips, label/number scrubbing, per-group reset and persisted
+// group open state. Everything here enhances the EXISTING controls
+// after distribution: scrubbing and reset dispatch the same input /
+// click events the controls already handle, so every change goes
+// through their original undoable patch path. No decorative UI.
+
+/** Explanation per property label (Arabic; the English display layer
+ *  translates these titles through EN57 like every other title). */
+export const INSPECTOR_TOOLTIPS61: readonly (readonly [RegExp, string])[] = [
+  [/الموضع X|X \(بكسل\)/, 'إزاحة العنصر أفقياً عن مركز الإطار بالبكسل'],
+  [/الموضع Y|Y \(بكسل\)/, 'إزاحة العنصر عمودياً عن مركز الإطار بالبكسل'],
+  [/المقياس|إطالة/, 'حجم العنصر نسبة إلى حجمه الأصلي'],
+  [/الدوران/, 'زاوية دوران العنصر بالدرجات'],
+  [/ارتكاز/, 'نقطة ارتكاز الدوران والتكبير داخل العنصر'],
+  [/العرض الفعلي|الارتفاع الفعلي|عرض الصندوق|ارتفاع الصندوق|عرض الشكل|ارتفاع الشكل/, 'الحجم الظاهر للعنصر في الإطار بالبكسل'],
+  [/الشفافية/, 'عتامة العنصر؛ الصفر مخفي تماماً والواحد معتم تماماً'],
+  [/وضع المزج|وضع الدمج/, 'طريقة مزج ألوان العنصر مع ما تحته'],
+  [/استدارة.*زوايا/, 'تقويس زوايا العنصر كنسبة من حجمه'],
+  [/التعريض/, 'سطوع عام بمقياس وقفات التصوير'],
+  [/السطوع/, 'إزاحة سطوع بسيطة لكل القنوات'],
+  [/التباين/, 'الفرق بين المناطق الفاتحة والداكنة'],
+  [/حيوية اللون/, 'تشبع ذكي يحمي الألوان المشبعة أصلاً من الاحتراق'],
+  [/التشبع/, 'قوة الألوان؛ الصفر أبيض وأسود'],
+  [/الحرارة/, 'ميل اللون بين الأزرق البارد والبرتقالي الدافئ'],
+  [/إزاحة الصبغة/, 'تدوير كل الألوان على عجلة الألوان'],
+  [/الصبغة/, 'ميل اللون بين الأخضر والأرجواني'],
+  [/تعتيم الحواف/, 'تعتيم تدريجي عند حواف الإطار'],
+  [/الإضاءات/, 'سطوع المناطق الفاتحة وحدها'],
+  [/الظلال/, 'سطوع المناطق الداكنة وحدها'],
+  [/البياض/, 'نقطة الأبيض؛ أقصى المناطق إضاءة'],
+  [/السواد/, 'نقطة الأسود؛ أشد المناطق عتمة'],
+  [/الكروما|تشابه الكروما/, 'إزالة لون خلفية موحد كالأخضر أو الأزرق'],
+  [/قص|القناع|ريشة/, 'تحديد منطقة ظهور العنصر وتنعيم حافتها'],
+  [/تمويه اتجاهي/, 'تمويه باتجاه وزاوية محددين كحركة الكاميرا'],
+  [/التمويه الحركي|زاوية الغالق|عينات زمنية/, 'تمويه زمني حقيقي يتناسب مع سرعة حركة العنصر'],
+  [/تمويه|تضبيب/, 'تنعيم تفاصيل العنصر بنصف قطر بالبكسل'],
+  [/حدة/, 'إبراز الحواف والتفاصيل الدقيقة'],
+  [/توهج/, 'هالة ضوئية حول المناطق المضيئة'],
+  [/حبيبات|ضجيج/, 'حبيبات فيلمية أو ضجيج رقمي فوق الصورة'],
+  [/انحراف لوني/, 'انفصال قنوات اللون عند الحواف كعدسة قديمة'],
+  [/بكسلة/, 'تجميع البكسلات في مربعات كبيرة'],
+  [/تشوه العدسة|عدسة/, 'تقويس الصورة كعدسة عين السمكة أو عكسه'],
+  [/تشويه|موجة|دوامة/, 'إزاحة موجية أو دوامية لبكسلات العنصر'],
+  [/ظل/, 'ظل العنصر: لونه وإزاحته وتمويهه وانتشاره'],
+  [/حد|تدرج/, 'إطار حول العنصر أو تدرج لوني فوقه'],
+  [/السرعة/, 'سرعة تشغيل العنصر؛ الواحد هي السرعة الطبيعية'],
+  [/تلاشي/, 'ظهور أو اختفاء تدريجي بالشفافية عند الطرفين'],
+  [/تجميد/, 'تثبيت إطار واحد طوال مدة العنصر'],
+  [/كسب الصوت|الكسب/, 'مستوى صوت العنصر بالديسيبل'],
+  [/التوازن/, 'توزيع الصوت بين اليمين واليسار'],
+  [/^الاسم$/, 'اسم العنصر كما يظهر في التايملاين'],
+  [/البداية|دخول المصدر|خروج المصدر/, 'موضع العنصر ومقطع مصدره بالإطارات'],
+  [/مدة العنصر|نهاية العنصر/, 'طول العنصر على التايملاين بالإطارات'],
+  [/حركة الدخول|حركة الخروج|مدة الدخول|مدة الخروج|تخفيف/, 'حركة ظهور العنصر واختفائه وتخفيف سرعتها'],
+  [/انتقال/, 'الانتقال البصري عند طرفي العنصر'],
+  [/حجم الخط/, 'حجم نص العنصر بالبكسل'],
+  [/لون/, 'لون هذا الجزء من العنصر'],
+  [/كي فريم/, 'نقطة تحريك محفوظة عند إطار محدد'],
+  [/قفل المسار/, 'منع تعديل عناصر هذا المسار بأي طريقة'],
+  [/إخفاء المسار|إظهار العنصر/, 'إخفاء العنصر من المعاينة والتصدير دون حذفه'],
+];
+
+/** Tooltip explanation for one property label, or null. Pure. */
+export function inspectorTooltip61(label: string): string | null {
+  const text = label.trim();
+  if (!text) return null;
+  for (const [pattern, tip] of INSPECTOR_TOOLTIPS61) {
+    if (pattern.test(text)) return tip;
+  }
+  return null;
+}
+
+export const SCRUB_HINT61 =
+  'اسحب التسمية يميناً ويساراً للتغيير التدريجي أو اكتب الرقم مباشرة';
+export const SCRUB_MODIFIER_HINT61 = '⇧ أسرع ×10 و⌥ أدق ×0.1 أثناء السحب';
+export const RESET_HINT61 = 'نقرة مزدوجة على التسمية للإعادة إلى الافتراضي';
+
+/**
+ * Scrub math (pure): one pixel of drag = one step; Shift = ×10,
+ * Alt = ×0.1. Result is rounded to the step's precision and clamped
+ * to [min, max] when finite, so scrubbing can never leave the
+ * control's own range.
+ */
+export function scrubValue61(
+  start: number, dxPx: number, step: number,
+  min: number, max: number, coarse = false, fine = false,
+): number {
+  const safeStep = Number.isFinite(step) && step > 0 ? step : 1;
+  const factor = coarse ? 10 : fine ? 0.1 : 1;
+  let value = start + dxPx * safeStep * factor;
+  const decimals = Math.min(6,
+    Math.max(0, Math.ceil(-Math.log10(safeStep * factor))));
+  const scale = 10 ** decimals;
+  value = Math.round(value * scale) / scale;
+  if (Number.isFinite(min)) value = Math.max(min, value);
+  if (Number.isFinite(max)) value = Math.min(max, value);
+  return value;
+}
+
+/** Known "tab:group" ids, for validating persisted group state. */
+export function inspectorGroupIds61(): string[] {
+  return INSPECTOR_TABS_60.flatMap((tab) =>
+    INSPECTOR_GROUPS_60[tab.id].map((g) => `${tab.id}:${g.id}`));
+}
+
+/**
+ * Persisted open groups -> Set, or null when nothing was ever saved
+ * (caller then uses the first-group-open default). Unknown ids are
+ * dropped, never trusted.
+ */
+export function parseInspectorGroups61(raw: unknown): Set<string> | null {
+  if (!Array.isArray(raw)) return null;
+  const known = new Set(inspectorGroupIds61());
+  return new Set(raw.filter(
+    (x): x is string => typeof x === 'string' && known.has(x)));
+}
+
+/**
+ * Next persisted list after a toggle: ids for groups not currently
+ * rendered (other clip kinds) are preserved from `stored`; rendered
+ * groups reflect `openIds` exactly. Pure.
+ */
+export function mergeInspectorGroups61(
+  stored: readonly string[], currentIds: readonly string[],
+  openIds: readonly string[],
+): string[] {
+  const current = new Set(currentIds);
+  const known = new Set(inspectorGroupIds61());
+  const out: string[] = [];
+  for (const id of [...stored.filter((id) => !current.has(id)), ...openIds]) {
+    if (known.has(id) && !out.includes(id)) out.push(id);
+  }
+  return out.slice(0, 32);
 }
 
 // ---------------------------------------------------------- DOM distribution
@@ -346,6 +472,150 @@ function collectUnits60(nodes: readonly HTMLElement[]): Unit60[] {
 export interface InspectorTabsHost60 {
   activeTab: InspectorTab60;
   onTabChange(tab: InspectorTab60): void;
+  /** 6.1: persisted open groups ("tab:group"); null/undefined = the
+   *  first-group-open default. */
+  groupState?: string[] | null;
+  /** 6.1: called with the full next persisted list on any toggle. */
+  onGroupsChange?(open: string[]): void;
+}
+
+/** Drag-scrub one numeric control from its label/readout/number. The
+ *  paired range (when present) is scrubbed so its own input handler
+ *  updates number, readout and reset state; otherwise the number
+ *  input itself receives input events and one change at the end —
+ *  exactly the events typing produces, so undo coalescing matches. */
+function attachScrub61(
+  handle: HTMLElement, target: HTMLInputElement, root: HTMLElement,
+): void {
+  handle.classList.add('insp61-scrub');
+  handle.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    const startX = ev.clientX;
+    const startValue = Number(target.value);
+    if (!Number.isFinite(startValue)) return;
+    const step = Number.parseFloat(target.step) || 1;
+    const min = target.min === '' ? Number.NaN : Number(target.min);
+    const max = target.max === '' ? Number.NaN : Number(target.max);
+    let active = false;
+    const move = (mv: PointerEvent): void => {
+      const dx = mv.clientX - startX;
+      if (!active && Math.abs(dx) < 4) return;
+      if (!active) {
+        active = true;
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        document.body.classList.add('insp61-scrubbing');
+      }
+      mv.preventDefault();
+      const value = scrubValue61(
+        startValue, dx, step, min, max, mv.shiftKey, mv.altKey);
+      if (String(value) !== target.value) {
+        target.value = String(value);
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    };
+    const up = (): void => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.classList.remove('insp61-scrubbing');
+      if (active) {
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+        // A scrub must not end as a double-click reset on the label.
+        root.dataset.scrubbed61 = String(Date.now());
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+}
+
+/**
+ * 6.1 enhancement pass over the built tabs: explanation tooltips on
+ * every labelled field, scrub handles on labels/readouts/numbers,
+ * and a per-group reset button (shown only where resettable
+ * properties exist, disabled while they all sit on their defaults).
+ * Group reset clicks each property reset, so each property returns
+ * through its own undoable patch.
+ */
+function enhanceInspector61(root: HTMLElement): void {
+  root.addEventListener('dblclick', (ev) => {
+    const at = Number(root.dataset.scrubbed61 ?? 0);
+    if (at && Date.now() - at < 400) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  }, true);
+
+  const rows = root.querySelectorAll<HTMLElement>(
+    '.field, .slider-row, .fx54-row, .mask-slider-row');
+  for (const row of rows) {
+    const labelEl = row.querySelector<HTMLElement>(
+      'label, .insp61-scrub-label, .ui55-slider-label, span');
+    const label = row.dataset.label61
+      ?? labelEl?.textContent?.trim() ?? '';
+    const range = row.querySelector<HTMLInputElement>('input[type="range"]');
+    const num = row.querySelector<HTMLInputElement>('input[type="number"]');
+    const control = row.querySelector<HTMLElement>(
+      'input, select, textarea, button');
+    const tip = inspectorTooltip61(label);
+    const parts: string[] = [];
+    if (tip) parts.push(tip);
+    if (range || num) parts.push(SCRUB_HINT61, SCRUB_MODIFIER_HINT61);
+    if (row.querySelector('.insp61-reset')) parts.push(RESET_HINT61);
+    if (parts.length) {
+      const title = parts.join(' — ');
+      for (const el of [labelEl, num, control]) {
+        if (!el) continue;
+        if (!el.title) el.title = title;
+        else if (tip && !el.title.includes(tip)) {
+          el.title = `${tip} — ${el.title}`;
+        }
+      }
+    }
+    const target = range ?? num;
+    if (target) {
+      if (labelEl && !labelEl.querySelector('input')) {
+        attachScrub61(labelEl, target, root);
+      }
+      const readout = row.querySelector<HTMLElement>('.val, .mask-value');
+      if (readout) attachScrub61(readout, target, root);
+      if (num) attachScrub61(num, target, root);
+    }
+  }
+
+  for (const details of root.querySelectorAll<HTMLDetailsElement>(
+    'details.insp60-group')) {
+    const resets = [...details.querySelectorAll<HTMLButtonElement>(
+      '.insp61-reset')];
+    if (!resets.length) continue;
+    const summary = details.querySelector('summary');
+    if (!summary) continue;
+    const btn = el('button', 'insp61-group-reset', '⟲');
+    btn.type = 'button';
+    btn.setAttribute('aria-label', 'إعادة ضبط المجموعة');
+    const refresh = (): void => {
+      const anyModified = [...details.querySelectorAll<HTMLButtonElement>(
+        '.insp61-reset')].some((b) => !b.disabled);
+      btn.disabled = !anyModified;
+      btn.title = anyModified
+        ? 'إعادة خصائص هذه المجموعة إلى الافتراضي (قابل للتراجع)'
+        : 'خصائص المجموعة على قيمها الافتراضية';
+    };
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      for (const reset of [...details.querySelectorAll<HTMLButtonElement>(
+        '.insp61-reset')]) {
+        if (!reset.disabled) reset.click();
+      }
+      refresh();
+    });
+    details.addEventListener('input', refresh);
+    details.addEventListener('change', refresh);
+    summary.append(btn);
+    refresh();
+  }
 }
 
 /**
@@ -365,6 +635,22 @@ export function buildInspectorTabs60(
   const panels = el('div', 'insp60-panels');
   const buttons = new Map<InspectorTab60, HTMLButtonElement>();
   const panelEls = new Map<InspectorTab60, HTMLElement>();
+  // 6.1: group open state persisted in Preferences via the host.
+  const openGroups61 = parseInspectorGroups61(host.groupState);
+  let built61 = false;
+  const persistGroups61 = (): void => {
+    // Initial open assignments queue toggle events too; only real
+    // user toggles after the build may write Preferences.
+    if (!built61 || !host.onGroupsChange) return;
+    const rendered = [...root.querySelectorAll<HTMLDetailsElement>(
+      'details.insp60-group')];
+    const currentIds = rendered.map(
+      (d) => `${d.dataset.tab60}:${d.dataset.group60}`);
+    const openIds = rendered.filter((d) => d.open).map(
+      (d) => `${d.dataset.tab60}:${d.dataset.group60}`);
+    host.onGroupsChange(mergeInspectorGroups61(
+      host.groupState ?? [], currentIds, openIds));
+  };
 
   const activate = (tab: InspectorTab60, focus = false): void => {
     for (const def of INSPECTOR_TABS_60) {
@@ -385,7 +671,9 @@ export function buildInspectorTabs60(
     btn.setAttribute('role', 'tab');
     btn.id = `insp60-tab-${def.id}`;
     btn.setAttribute('aria-controls', `insp60-panel-${def.id}`);
-    btn.title = `${def.titleAr} ${def.titleEn}`;
+    // 6.1: Alt+1..5 switch tabs (command registry, remappable).
+    const shortcut = INSPECTOR_TABS_60.indexOf(def) + 1;
+    btn.title = `${def.titleAr} ${def.titleEn} — Alt+${shortcut}`;
     btn.append(iconElement55(def.icon, 16),
       el('span', 'insp60-tab-label', def.titleAr));
     btn.addEventListener('click', () => {
@@ -442,10 +730,14 @@ export function buildInspectorTabs60(
       if (groupUnits.length === 0) continue;
       const details = el('details', 'grp59 insp60-group');
       details.dataset.group60 = group.id;
-      // First group of each tab starts open; the rest stay one click
-      // away with their control count on the header (no stacked wall).
-      if (first) details.open = true;
+      details.dataset.tab60 = def.id;
+      // 6.1: persisted open state wins; before the first save the
+      // first group of each tab starts open (pre-6.1 behaviour).
+      if (openGroups61) {
+        details.open = openGroups61.has(`${def.id}:${group.id}`);
+      } else if (first) details.open = true;
       first = false;
+      details.addEventListener('toggle', () => persistGroups61());
       const summary = el('summary', 'grp59-head');
       summary.append(
         el('span', 'grp59-title', group.titleAr),
@@ -458,7 +750,30 @@ export function buildInspectorTabs60(
     }
   }
 
-  root.append(tablist, panels);
+  // 6.1: open/close every group of the visible tab at once; the
+  // result persists like any single toggle.
+  const groupTools = el('div', 'insp61-group-tools');
+  const setAllGroups61 = (open: boolean): void => {
+    for (const panel of panelEls.values()) {
+      if (panel.hidden) continue;
+      for (const d of panel.querySelectorAll<HTMLDetailsElement>(
+        'details.insp60-group')) d.open = open;
+    }
+    persistGroups61();
+  };
+  const expandBtn = el('button', 'insp61-groups-btn', 'فتح كل المجموعات');
+  expandBtn.type = 'button';
+  expandBtn.title = 'فتح كل مجموعات هذا التبويب';
+  expandBtn.addEventListener('click', () => setAllGroups61(true));
+  const collapseBtn = el('button', 'insp61-groups-btn', 'طي كل المجموعات');
+  collapseBtn.type = 'button';
+  collapseBtn.title = 'طي كل مجموعات هذا التبويب';
+  collapseBtn.addEventListener('click', () => setAllGroups61(false));
+  groupTools.append(expandBtn, collapseBtn);
+
+  root.append(tablist, groupTools, panels);
   activate(parseInspectorTab60(host.activeTab));
+  enhanceInspector61(root);
+  built61 = true;
   return root;
 }

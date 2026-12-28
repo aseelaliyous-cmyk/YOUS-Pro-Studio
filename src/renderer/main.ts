@@ -16,6 +16,10 @@ import {
 } from '../core/model.js';
 import { evaluateClipAnimated, hexToRgb, rgbToHex } from '../core/animated.js';
 import { evaluateTrack, removeKeyframe, upsertKeyframe } from '../core/keyframes.js';
+import {
+  insertMotionPathKeyframe61, motionPathPoints61,
+  nearestMotionPathFrame61, sampleMotionPath61,
+} from '../core/motion61.js';
 import { formatSrt, formatVtt, framesToMs } from '../core/captions.js';
 import { SHAPES_CATALOG, SHAPE_CATEGORIES, shapeById } from '../core/shapesCatalog.js';
 import {
@@ -49,8 +53,11 @@ import { CaptionsPanel } from './captionsPanel.js';
 import type { PanelHost } from './panelContext.js';
 import { MediaPool } from './mediaPool.js';
 import {
-  applyWorkspacePreset, defaultPreferences, parsePreferencesJson,
-  resetWorkspaceLayout, validatePreferences, withPanelVisibility,
+  applyWorkspacePreset, defaultPreferences, deleteCurvePreset61,
+  deleteEffectPreset61, deleteMotionPreset61, parsePreferencesJson,
+  resetWorkspaceLayout,
+  saveCurvePreset61, saveEffectPreset61, saveMotionPreset61,
+  validatePreferences, withPanelVisibility,
   type PanelId, type Preferences,
 } from '../core/preferences.js';
 import {
@@ -144,7 +151,14 @@ import { ANIMATION_CATALOG, TRANSITION_CATALOG } from '../core/effects.js';
 import {
   BLEND_CATALOG, defaultMotionStyle, defaultVfxStyle, defaultBackgroundStyle51,
 } from '../core/content51.js';
-import { defaultClipEffects, normalizeLayerStyle59 } from '../core/fx51.js';
+import {
+  cloneClipEffects61, defaultClipEffects, defaultDirectionalBlur61,
+  defaultDistortion61, defaultDropShadow61, defaultGradientStroke61,
+  defaultInnerShadow61, defaultLens61, defaultNoise61,
+  MAX_LAYER_SHADOWS61, normalizeClipEffects, normalizeLayerStyle59,
+  resolveEffectOrder61, shadowAngleDistance61, shadowOffsetFromAngle61,
+  type ClipEffects, type EffectId61,
+} from '../core/fx51.js';
 import { SPEED_CURVE_PRESETS } from '../core/timeAudio51.js';
 import { mutateProject51 } from '../core/timeline.js';
 import { moveTrack51, planFilmstrip51, selectClipsInPixelRect51 } from '../core/tools51.js';
@@ -289,6 +303,7 @@ let libraryTab: LibraryTab = 'media';
 let inspectorTab60: InspectorTab60 = 'basic';
 let inspectorSelectionKey60 = '';
 let motionClipboard60: MotionClipboard60 | null = null;
+let effectsClipboard61: ClipEffects | null = null;
 // 5.9 two-level library navigation: level 1 is the tabs menu filling
 // the panel; pressing a tab opens only that section (level 2, tabs
 // hidden) with a back button returning to the menu. The panel starts
@@ -367,6 +382,9 @@ let lastPerfUpdate = 0;
 let sourcePlaying = false;
 // Phase 4: color/audio panels, bypass/alpha/pick preview modes, waveforms.
 let gradeBypass = false;
+// 6.1 LUT hover preview: grade shown on the selected clip in the program
+// preview only. Never written to the document, never exported.
+let lutHoverGrade61: { clipId: string; grade: import('../core/color.js').ColorGrade } | null = null;
 let alphaPreview = false;
 let pickMode = false;
 const waveformCache = new Map<string, { peaks: { min: number; max: number }[]; durationSec: number }>();
@@ -452,6 +470,13 @@ function revealInspector59(): void {
   if (!preferences.layout.panels.inspector) {
     setPanelVisible('inspector', true);
   }
+}
+/** 6.1: Alt+1..5 — reveal the Inspector on a specific tab. */
+function showInspectorTab61(tab: InspectorTab60): void {
+  inspectorTab60 = tab;
+  syncUiState58({ inspectorTab: tab });
+  revealInspector59();
+  render();
 }
 /** Select clips and show their properties immediately (5.9). */
 function selectAndReveal59(ids: string[]): void {
@@ -1849,7 +1874,10 @@ function currentScene(): { scene: SceneEvaluation; isSource: boolean } {
   }
   const s = seq();
   return {
-    scene: evaluateScene(store.state.project, s.id, store.state.session.playheadFrame),
+    // 6.1 motion blur: preview caps sub-frame samples for smoothness;
+    // export/snapshot evaluate the full count (same shutter span).
+    scene: evaluateScene(store.state.project, s.id,
+      store.state.session.playheadFrame, { motionBlurSampleCap: 8 }),
     isSource: false,
   };
 }
@@ -1941,6 +1969,11 @@ function drawSafeArea(): void {
 
 function renderPreview(): void {
   const { scene, isSource } = currentScene();
+  if (lutHoverGrade61 && !isSource) {
+    for (const layer of scene.layers) {
+      if (layer.clipId === lutHoverGrade61.clipId) layer.grade = lutHoverGrade61.grade;
+    }
+  }
   const s = seq();
   const gpu53 = compositor.gpuInfo();
   ui.previewBackend.textContent = compositor.mode === 'webgl2'
@@ -2012,7 +2045,8 @@ async function snapshotFrame(): Promise<void> {
     for (const layer of scene.layers) {
       if (layer.kind === 'media') sources.set(layer.clipId, await pool.prepareForExport(layer));
     }
-    snap.render(scene, (layer) => sources.get(layer.clipId) ?? null);
+    snap.render(scene, (layer) => sources.get(layer.clipId) ?? null,
+      { quality: 'export' });
     const format = ui.snapshotFormat.value as 'png' | 'jpg' | 'webp';
     const mime = format === 'jpg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
     const bytes = await snap.toImageBytes(mime, 0.92);
@@ -2582,6 +2616,9 @@ function tabifyInspector60(body: HTMLElement, keepCount: number): void {
       inspectorTab60 = tab;
       syncUiState58({ inspectorTab: tab });
     },
+    // 6.1: group open/close state persists in Preferences.
+    groupState: preferences.uiState.inspectorGroups,
+    onGroupsChange: (open) => syncUiState58({ inspectorGroups: open }),
   }));
 }
 
@@ -2724,6 +2761,412 @@ function inspectorExtra60(
           return patch('استدارة الزوايا', 'radius60', { mask });
         }),
     ]);
+  }
+
+  // Appearance (6.1): effect order, copy/paste, saved effect presets,
+  // the four new effects, and drop/inner/multiple shadows + gradient
+  // stroke. Every control writes through the undoable patch path.
+  if (clip.kind !== 'caption') {
+    const fxNow = (): ClipEffects => normalizeClipEffects(
+      clip.effects ?? defaultClipEffects());
+    const fxPatch = (
+      label: string, key: string, mutate: (fx: ClipEffects) => void,
+    ): boolean => {
+      const next = fxNow();
+      mutate(next);
+      return patch(label, key, { effects: next });
+    };
+    const FX_LABELS61: Record<EffectId61, string> = {
+      pixelate: 'بكسلة', blur: 'تمويه', directionalBlur: 'تمويه اتجاهي',
+      lens: 'تشوه العدسة', distortion: 'تشويه', sharpen: 'حدة',
+      chromatic: 'انحراف لوني', glow: 'توهج', noise: 'ضجيج',
+      grain: 'حبيبات فيلم',
+    };
+    const orderRows: HTMLElement[] = [];
+    const order = resolveEffectOrder61(clip.effects?.effectOrder);
+    order.forEach((id, idx) => {
+      const row = el('div', 'field fx-order61-row');
+      const move = (dir: -1 | 1): void => {
+        const nextOrder = [...order];
+        const j = idx + dir;
+        if (j < 0 || j >= nextOrder.length) return;
+        [nextOrder[idx], nextOrder[j]] = [nextOrder[j]!, nextOrder[idx]!];
+        fxPatch('ترتيب المؤثرات', 'fx-order61',
+          (fx) => { fx.effectOrder = nextOrder; });
+        render();
+      };
+      const up = button('أعلى', 'نقل المؤثر لأعلى', () => move(-1));
+      up.disabled = idx === 0;
+      up.setAttribute('aria-label', `نقل ${FX_LABELS61[id]} لأعلى`);
+      const down = button('أسفل', 'نقل المؤثر لأسفل', () => move(1));
+      down.disabled = idx === order.length - 1;
+      down.setAttribute('aria-label', `نقل ${FX_LABELS61[id]} لأسفل`);
+      row.append(el('span', undefined, `${idx + 1}. ${FX_LABELS61[id]}`), up, down);
+      orderRows.push(row);
+    });
+    const presetName = el('input');
+    presetName.type = 'text';
+    presetName.placeholder = 'اسم مجموعة المؤثرات';
+    presetName.setAttribute('aria-label', 'اسم مجموعة المؤثرات');
+    const presetSelect = el('select');
+    presetSelect.setAttribute('aria-label', 'مجموعة مؤثرات محفوظة');
+    for (const preset of preferences.effectPresets61) {
+      const opt = el('option', undefined, preset.name);
+      opt.value = preset.name;
+      presetSelect.append(opt);
+    }
+    const fxActions = el('div', 'panel-actions');
+    fxActions.append(
+      button('نسخ المؤثرات', 'نسخ مؤثرات هذا العنصر وترتيبها', () => {
+        effectsClipboard61 = cloneClipEffects61(fxNow());
+        setStatus('نُسخت المؤثرات — الصقها على عنصر آخر');
+        render();
+      }),
+      button('لصق المؤثرات', effectsClipboard61
+        ? 'تطبيق المؤثرات المنسوخة على هذا العنصر بخطوة تراجع واحدة'
+        : 'انسخ مؤثرات عنصر أولاً', () => {
+        if (!effectsClipboard61) {
+          setStatus('لا مؤثرات منسوخة بعد — انسخ مؤثرات عنصر أولاً', true);
+          return;
+        }
+        patch('لصق المؤثرات', 'fx-paste61',
+          { effects: cloneClipEffects61(effectsClipboard61) });
+        setStatus('لُصقت المؤثرات على العنصر — Ctrl+Z للتراجع');
+        render();
+      }),
+      button('حفظ مجموعة مؤثرات', 'حفظ مؤثرات العنصر الحالية باسم', () => {
+        const name = presetName.value.trim();
+        if (!name) {
+          setStatus('اكتب اسماً لمجموعة المؤثرات أولاً', true);
+          return;
+        }
+        try {
+          preferences = saveEffectPreset61(preferences, name, fxNow());
+          persistPreferences();
+          setStatus(`حُفظت مجموعة المؤثرات «${name}»`);
+        } catch (e) {
+          setStatus(errText(e), true);
+        }
+        render();
+      }),
+      button('تطبيق المجموعة', 'تطبيق مجموعة المؤثرات المحفوظة المختارة', () => {
+        const preset = preferences.effectPresets61
+          .find((x) => x.name === presetSelect.value);
+        if (!preset) {
+          setStatus('لا مجموعة مؤثرات محفوظة بعد', true);
+          return;
+        }
+        patch('تطبيق مجموعة مؤثرات', 'fx-preset61',
+          { effects: cloneClipEffects61(preset.effects) });
+        render();
+      }),
+      button('حذف المجموعة', 'حذف مجموعة المؤثرات المحفوظة المختارة', () => {
+        if (!presetSelect.value) return;
+        preferences = deleteEffectPreset61(preferences, presetSelect.value);
+        persistPreferences();
+        render();
+      }),
+    );
+    const fxWrap = el('div', 'insp60-unit');
+    fxWrap.dataset.tab60 = 'appearance';
+    fxWrap.dataset.group60 = 'effects';
+    const fxGrid = el('div', 'field-grid');
+    const dirFx = clip.effects?.directionalBlur ?? defaultDirectionalBlur61();
+    const lensFx = clip.effects?.lens ?? defaultLens61();
+    const noiseFx = clip.effects?.noise ?? defaultNoise61();
+    const distFx = clip.effects?.distortion ?? defaultDistortion61();
+    fxGrid.append(
+      checkField('تمويه اتجاهي', dirFx.enabled, (v) => fxPatch(
+        'تمويه اتجاهي', 'fx-dir-on', (fx) => {
+          fx.directionalBlur = { ...(fx.directionalBlur ?? dirFx), enabled: v };
+        })),
+      numField('مسافة التمويه الاتجاهي px', dirFx.distancePx, '1', (v) => fxPatch(
+        'مسافة التمويه الاتجاهي', 'fx-dir-dist', (fx) => {
+          fx.directionalBlur = {
+            ...(fx.directionalBlur ?? dirFx), enabled: true,
+            distancePx: Math.max(0, Math.min(64, v)),
+          };
+        })),
+      numField('زاوية التمويه الاتجاهي °', dirFx.angleDeg, '5', (v) => fxPatch(
+        'زاوية التمويه الاتجاهي', 'fx-dir-angle', (fx) => {
+          fx.directionalBlur = { ...(fx.directionalBlur ?? dirFx), angleDeg: v };
+        })),
+      checkField('تشوه العدسة', lensFx.enabled, (v) => fxPatch(
+        'تشوه العدسة', 'fx-lens-on', (fx) => {
+          fx.lens = { ...(fx.lens ?? lensFx), enabled: v };
+        })),
+      numField('قوة تشوه العدسة', lensFx.strength, '0.05', (v) => fxPatch(
+        'قوة تشوه العدسة', 'fx-lens-str', (fx) => {
+          fx.lens = {
+            ...(fx.lens ?? lensFx), enabled: true,
+            strength: Math.max(-1, Math.min(1, v)),
+          };
+        })),
+      numField('تكبير العدسة', lensFx.zoom, '0.05', (v) => fxPatch(
+        'تكبير العدسة', 'fx-lens-zoom', (fx) => {
+          fx.lens = {
+            ...(fx.lens ?? lensFx), enabled: true,
+            zoom: Math.max(0.5, Math.min(2, v)),
+          };
+        })),
+      checkField('ضجيج', noiseFx.enabled, (v) => fxPatch(
+        'ضجيج', 'fx-noise-on', (fx) => {
+          fx.noise = { ...(fx.noise ?? noiseFx), enabled: v };
+        })),
+      numField('كمية الضجيج 0–1', noiseFx.amount, '0.05', (v) => fxPatch(
+        'كمية الضجيج', 'fx-noise-amt', (fx) => {
+          fx.noise = {
+            ...(fx.noise ?? noiseFx), enabled: true,
+            amount: Math.max(0, Math.min(1, v)),
+          };
+        })),
+      numField('حجم خلية الضجيج px', noiseFx.sizePx, '1', (v) => fxPatch(
+        'حجم خلية الضجيج', 'fx-noise-size', (fx) => {
+          fx.noise = {
+            ...(fx.noise ?? noiseFx),
+            sizePx: Math.max(1, Math.min(16, Math.round(v))),
+          };
+        })),
+      checkField('ضجيج أحادي اللون', noiseFx.monochrome, (v) => fxPatch(
+        'ضجيج أحادي', 'fx-noise-mono', (fx) => {
+          fx.noise = { ...(fx.noise ?? noiseFx), monochrome: v };
+        })),
+      checkField('تشويه موجة/دوامة', distFx.enabled, (v) => fxPatch(
+        'تشويه', 'fx-dist-on', (fx) => {
+          fx.distortion = { ...(fx.distortion ?? distFx), enabled: v };
+        })),
+      selectField('نوع التشويه', distFx.mode,
+        [['wave', 'موجة'], ['swirl', 'دوامة']],
+        (v) => fxPatch('نوع التشويه', 'fx-dist-mode', (fx) => {
+          fx.distortion = {
+            ...(fx.distortion ?? distFx), enabled: true,
+            mode: v as 'wave' | 'swirl',
+          };
+        })),
+      numField('مقدار التشويه', distFx.amount, '1', (v) => fxPatch(
+        'مقدار التشويه', 'fx-dist-amt', (fx) => {
+          fx.distortion = {
+            ...(fx.distortion ?? distFx), enabled: true,
+            amount: Math.max(-180, Math.min(180, v)),
+          };
+        })),
+      numField('طول موجة التشويه px', distFx.wavelengthPx, '4', (v) => fxPatch(
+        'طول موجة التشويه', 'fx-dist-wave', (fx) => {
+          fx.distortion = {
+            ...(fx.distortion ?? distFx),
+            wavelengthPx: Math.max(8, Math.min(512, v)),
+          };
+        })),
+      numField('زاوية موجة التشويه °', distFx.angleDeg, '5', (v) => fxPatch(
+        'زاوية موجة التشويه', 'fx-dist-angle', (fx) => {
+          fx.distortion = { ...(fx.distortion ?? distFx), angleDeg: v };
+        })),
+    );
+    const presetRow = el('div', 'field');
+    presetRow.append(el('label', undefined, 'مجموعات المؤثرات'),
+      presetName, presetSelect);
+    fxWrap.append(el('h4', undefined, 'ترتيب المؤثرات والمجموعات'),
+      ...orderRows, fxActions, presetRow, fxGrid);
+    root.append(fxWrap);
+
+    // Shadows + gradient stroke (layer style raster, preview+export).
+    const styleNow = () => normalizeLayerStyle59(clip.layerStyle);
+    const stylePatch61 = (
+      label: string, key: string,
+      mutate: (st: ReturnType<typeof normalizeLayerStyle59>) => void,
+    ): boolean => {
+      const next = styleNow();
+      mutate(next);
+      return patch(label, key, { layerStyle: next });
+    };
+    const drop = clip.layerStyle?.dropShadow ?? defaultDropShadow61();
+    const dropAD = shadowAngleDistance61(drop);
+    const inner = clip.layerStyle?.innerShadow ?? defaultInnerShadow61();
+    const gradStroke = clip.layerStyle?.gradientStroke
+      ?? defaultGradientStroke61();
+    const shadowFields: HTMLElement[] = [
+      checkField('ظل ساقط', drop.enabled, (v) => stylePatch61(
+        'ظل ساقط', 'ls-drop-on', (st) => {
+          st.dropShadow = { ...(st.dropShadow ?? drop), enabled: v };
+        })),
+      colorField('لون الظل الساقط', drop.color, (v) => stylePatch61(
+        'لون الظل الساقط', 'ls-drop-color', (st) => {
+          st.dropShadow = { ...(st.dropShadow ?? drop), color: v };
+        })),
+      numField('إزاحة الظل X px', drop.offsetX, '1', (v) => stylePatch61(
+        'إزاحة الظل X', 'ls-drop-x', (st) => {
+          st.dropShadow = {
+            ...(st.dropShadow ?? drop), enabled: true,
+            offsetX: Math.max(-256, Math.min(256, v)),
+          };
+        })),
+      numField('إزاحة الظل Y px', drop.offsetY, '1', (v) => stylePatch61(
+        'إزاحة الظل Y', 'ls-drop-y', (st) => {
+          st.dropShadow = {
+            ...(st.dropShadow ?? drop), enabled: true,
+            offsetY: Math.max(-256, Math.min(256, v)),
+          };
+        })),
+      numField('زاوية الظل °', Math.round(dropAD.angleDeg), '5',
+        (v) => stylePatch61('زاوية الظل', 'ls-drop-angle', (st) => {
+          const cur = st.dropShadow ?? drop;
+          st.dropShadow = {
+            ...cur, enabled: true,
+            ...shadowOffsetFromAngle61(v, shadowAngleDistance61(cur).distancePx),
+          };
+        })),
+      numField('مسافة الظل px', Math.round(dropAD.distancePx), '1',
+        (v) => stylePatch61('مسافة الظل', 'ls-drop-dist', (st) => {
+          const cur = st.dropShadow ?? drop;
+          st.dropShadow = {
+            ...cur, enabled: true,
+            ...shadowOffsetFromAngle61(shadowAngleDistance61(cur).angleDeg, v),
+          };
+        })),
+      numField('تمويه الظل الساقط px', drop.blurPx, '1', (v) => stylePatch61(
+        'تمويه الظل الساقط', 'ls-drop-blur', (st) => {
+          st.dropShadow = {
+            ...(st.dropShadow ?? drop),
+            blurPx: Math.max(0, Math.min(128, v)),
+          };
+        })),
+      numField('انتشار الظل px', drop.spreadPx, '1', (v) => stylePatch61(
+        'انتشار الظل', 'ls-drop-spread', (st) => {
+          st.dropShadow = {
+            ...(st.dropShadow ?? drop),
+            spreadPx: Math.max(0, Math.min(64, v)),
+          };
+        })),
+      numField('شفافية الظل الساقط 0–1', drop.opacity, '0.05',
+        (v) => stylePatch61('شفافية الظل الساقط', 'ls-drop-op', (st) => {
+          st.dropShadow = {
+            ...(st.dropShadow ?? drop),
+            opacity: Math.max(0, Math.min(1, v)),
+          };
+        })),
+      checkField('ظل داخلي', inner.enabled, (v) => stylePatch61(
+        'ظل داخلي', 'ls-inner-on', (st) => {
+          st.innerShadow = { ...(st.innerShadow ?? inner), enabled: v };
+        })),
+      colorField('لون الظل الداخلي', inner.color, (v) => stylePatch61(
+        'لون الظل الداخلي', 'ls-inner-color', (st) => {
+          st.innerShadow = { ...(st.innerShadow ?? inner), color: v };
+        })),
+      numField('إزاحة الظل الداخلي X px', inner.offsetX, '1',
+        (v) => stylePatch61('إزاحة الظل الداخلي X', 'ls-inner-x', (st) => {
+          st.innerShadow = {
+            ...(st.innerShadow ?? inner), enabled: true,
+            offsetX: Math.max(-256, Math.min(256, v)),
+          };
+        })),
+      numField('إزاحة الظل الداخلي Y px', inner.offsetY, '1',
+        (v) => stylePatch61('إزاحة الظل الداخلي Y', 'ls-inner-y', (st) => {
+          st.innerShadow = {
+            ...(st.innerShadow ?? inner), enabled: true,
+            offsetY: Math.max(-256, Math.min(256, v)),
+          };
+        })),
+      numField('تمويه الظل الداخلي px', inner.blurPx, '1',
+        (v) => stylePatch61('تمويه الظل الداخلي', 'ls-inner-blur', (st) => {
+          st.innerShadow = {
+            ...(st.innerShadow ?? inner),
+            blurPx: Math.max(0, Math.min(128, v)),
+          };
+        })),
+      numField('شفافية الظل الداخلي 0–1', inner.opacity, '0.05',
+        (v) => stylePatch61('شفافية الظل الداخلي', 'ls-inner-op', (st) => {
+          st.innerShadow = {
+            ...(st.innerShadow ?? inner),
+            opacity: Math.max(0, Math.min(1, v)),
+          };
+        })),
+      checkField('حد متدرج', gradStroke.enabled, (v) => stylePatch61(
+        'حد متدرج', 'ls-gstroke-on', (st) => {
+          st.gradientStroke = { ...(st.gradientStroke ?? gradStroke), enabled: v };
+        })),
+      colorField('الحد المتدرج من', gradStroke.color1, (v) => stylePatch61(
+        'لون الحد المتدرج الأول', 'ls-gstroke1', (st) => {
+          st.gradientStroke = { ...(st.gradientStroke ?? gradStroke), color1: v };
+        })),
+      colorField('الحد المتدرج إلى', gradStroke.color2, (v) => stylePatch61(
+        'لون الحد المتدرج الثاني', 'ls-gstroke2', (st) => {
+          st.gradientStroke = { ...(st.gradientStroke ?? gradStroke), color2: v };
+        })),
+      numField('سماكة الحد المتدرج px', gradStroke.sizePx, '1',
+        (v) => stylePatch61('سماكة الحد المتدرج', 'ls-gstroke-size', (st) => {
+          st.gradientStroke = {
+            ...(st.gradientStroke ?? gradStroke), enabled: true,
+            sizePx: Math.max(0, Math.min(64, v)),
+          };
+        })),
+      numField('زاوية الحد المتدرج °', gradStroke.angleDeg, '5',
+        (v) => stylePatch61('زاوية الحد المتدرج', 'ls-gstroke-angle', (st) => {
+          st.gradientStroke = { ...(st.gradientStroke ?? gradStroke), angleDeg: v };
+        })),
+      numField('شفافية الحد المتدرج 0–1', gradStroke.opacity, '0.05',
+        (v) => stylePatch61('شفافية الحد المتدرج', 'ls-gstroke-op', (st) => {
+          st.gradientStroke = {
+            ...(st.gradientStroke ?? gradStroke),
+            opacity: Math.max(0, Math.min(1, v)),
+          };
+        })),
+    ];
+    const extraShadows = clip.layerStyle?.shadows ?? [];
+    extraShadows.forEach((sh, i) => {
+      shadowFields.push(
+        checkField(`ظل إضافي ${i + 1}`, sh.enabled, (v) => stylePatch61(
+          'ظل إضافي', `ls-shadow${i}-on`, (st) => {
+            st.shadows = (st.shadows ?? []).map(
+              (x, j) => (j === i ? { ...x, enabled: v } : x));
+          })),
+        colorField(`لون الظل الإضافي ${i + 1}`, sh.color, (v) => stylePatch61(
+          'لون ظل إضافي', `ls-shadow${i}-color`, (st) => {
+            st.shadows = (st.shadows ?? []).map(
+              (x, j) => (j === i ? { ...x, color: v } : x));
+          })),
+        numField(`إزاحة الظل الإضافي ${i + 1} X px`, sh.offsetX, '1',
+          (v) => stylePatch61('إزاحة ظل إضافي', `ls-shadow${i}-x`, (st) => {
+            st.shadows = (st.shadows ?? []).map((x, j) => (j === i
+              ? { ...x, enabled: true, offsetX: Math.max(-256, Math.min(256, v)) }
+              : x));
+          })),
+        numField(`إزاحة الظل الإضافي ${i + 1} Y px`, sh.offsetY, '1',
+          (v) => stylePatch61('إزاحة ظل إضافي', `ls-shadow${i}-y`, (st) => {
+            st.shadows = (st.shadows ?? []).map((x, j) => (j === i
+              ? { ...x, enabled: true, offsetY: Math.max(-256, Math.min(256, v)) }
+              : x));
+          })),
+        numField(`تمويه الظل الإضافي ${i + 1} px`, sh.blurPx, '1',
+          (v) => stylePatch61('تمويه ظل إضافي', `ls-shadow${i}-blur`, (st) => {
+            st.shadows = (st.shadows ?? []).map((x, j) => (j === i
+              ? { ...x, blurPx: Math.max(0, Math.min(128, v)) } : x));
+          })),
+        numField(`شفافية الظل الإضافي ${i + 1} 0–1`, sh.opacity, '0.05',
+          (v) => stylePatch61('شفافية ظل إضافي', `ls-shadow${i}-op`, (st) => {
+            st.shadows = (st.shadows ?? []).map((x, j) => (j === i
+              ? { ...x, opacity: Math.max(0, Math.min(1, v)) } : x));
+          })),
+      );
+      const del = button(`حذف الظل الإضافي ${i + 1}`,
+        'إزالة هذا الظل الإضافي', () => {
+          stylePatch61('حذف ظل إضافي', `ls-shadow${i}-del`, (st) => {
+            st.shadows = (st.shadows ?? []).filter((_, j) => j !== i);
+          });
+          render();
+        });
+      shadowFields.push(del);
+    });
+    if (extraShadows.length < MAX_LAYER_SHADOWS61) {
+      shadowFields.push(button('إضافة ظل إضافي',
+        'ظل ساقط آخر تحت الظل الرئيسي', () => {
+          stylePatch61('إضافة ظل إضافي', 'ls-shadow-add', (st) => {
+            st.shadows = [...(st.shadows ?? []),
+              { ...defaultDropShadow61(), enabled: true, offsetX: -10, offsetY: 14 }];
+          });
+          render();
+        }));
+    }
+    unit('appearance', 'style', shadowFields);
   }
 
   // Motion: copy/paste motion, easing at the playhead, keyframe timing.
@@ -5291,6 +5734,7 @@ async function queueExport(): Promise<void> {
     engineMode: preferences.engine60.mode,
     nativeEnhance: preferences.engine60.nativeEnhance,
     engineThreads: preferences.engine60.threads,
+    colorSpace: s.colorSpace ?? 'rec709',
     suggestedName: `${store.state.project.name}-${s.name}`,
   };
   if (ui.exportSidecar.value === 'srt' || ui.exportSidecar.value === 'vtt') {
@@ -5386,7 +5830,8 @@ async function streamExport(jobId: string): Promise<void> {
           await ensureShapeImage(layer.shape.catalogId);
         }
       }
-      renderer.render(scene, (layer) => sources.get(layer.clipId) ?? null);
+      renderer.render(scene, (layer) => sources.get(layer.clipId) ?? null,
+        { quality: 'export' });
       const pixels = renderer.readPixelsInto58(frameBuffer58);
       await yous.exportFrame(jobId, i,
         new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
@@ -5467,6 +5912,22 @@ const colorPanel = new ColorPanel(ui.colorPanelBody, {
   setAlphaPreview: (enabled) => { alphaPreview = enabled; render({ light: true }); },
   setBypass: (enabled) => { gradeBypass = enabled; render({ light: true }); },
   refreshPreview: () => render({ light: true }),
+  previewGrade: (grade) => {
+    const found = selectedClip();
+    lutHoverGrade61 = grade && found ? { clipId: found.clip.id, grade } : null;
+    render({ light: true });
+  },
+  curvePresets: {
+    list: () => preferences.curvePresets61,
+    save: (name, curves) => {
+      preferences = saveCurvePreset61(preferences, name, curves);
+      persistPreferences();
+    },
+    remove: (name) => {
+      preferences = deleteCurvePreset61(preferences, name);
+      persistPreferences();
+    },
+  },
 });
 
 const audioPanel = new AudioPanel(ui.audioPanelBody, {
@@ -5582,6 +6043,17 @@ const panelHost: PanelHost = {
     setStatus('اسحب على المعاينة لرسم صندوق الهدف');
   },
   refresh: () => render(),
+  motionPresets61: {
+    list: () => preferences.motionPresets61,
+    save: (preset) => {
+      preferences = saveMotionPreset61(preferences, preset);
+      persistPreferences();
+    },
+    remove: (name) => {
+      preferences = deleteMotionPreset61(preferences, name);
+      persistPreferences();
+    },
+  },
 };
 panels55Ready = true;
 const motionPanel = new MotionPanel(ui.motionPanelBody, panelHost);
@@ -5820,6 +6292,11 @@ interface TransformOverlay59 {
   rotateLine: SVGLineElement;
   interior: HTMLDivElement;
   handles: Map<HandleId59, HTMLButtonElement>;
+  /** 6.1 motion path: line, spatial handle lines, point buttons. */
+  pathLine: SVGPolylineElement;
+  pathHandleLines: [SVGLineElement, SVGLineElement];
+  pathPoints: HTMLDivElement;
+  pathSignature: string;
 }
 let transformOverlay59: TransformOverlay59 | null = null;
 interface TransformDrag59 {
@@ -5832,6 +6309,19 @@ interface TransformDrag59 {
   moved: boolean;
 }
 let transformDrag59: TransformDrag59 | null = null;
+/** 6.1 motion path selection/drag state (preview overlay). */
+let motionPathSelected61: { clipId: string; frame: number } | null = null;
+interface MotionPathDrag61 {
+  clipId: string;
+  frame: number;
+  kind: 'point' | 'in' | 'out';
+  /** Constant display offset (parent/animation/camera at playhead). */
+  delta: Point59;
+  /** Keyframe value captured at drag start (handle drags). */
+  startValue: [number, number];
+  moved: boolean;
+}
+let motionPathDrag61: MotionPathDrag61 | null = null;
 
 const HANDLE_LABELS59: Record<HandleId59, string> = {
   nw: 'تغيير الحجم من الزاوية العلوية اليسرى',
@@ -5863,11 +6353,26 @@ function ensureTransformOverlay59(): TransformOverlay59 {
   const rotateLine = document.createElementNS(
     'http://www.w3.org/2000/svg', 'line');
   rotateLine.setAttribute('class', 'transform59-rotate-line');
-  svg.append(polygon, rotateLine);
+  const pathLine = document.createElementNS(
+    'http://www.w3.org/2000/svg', 'polyline');
+  pathLine.setAttribute('class', 'motionpath61-line');
+  pathLine.addEventListener('dblclick', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    insertMotionPathPoint61(ev);
+  });
+  const pathHandleLines = [0, 1].map(() => {
+    const line = document.createElementNS(
+      'http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('class', 'motionpath61-handle-line');
+    return line;
+  }) as [SVGLineElement, SVGLineElement];
+  svg.append(pathLine, ...pathHandleLines, polygon, rotateLine);
+  const pathPoints = el('div', 'motionpath61-points');
   const interior = el('div', 'transform59-interior');
   interior.title = 'اسحب لنقل العنصر';
   const handles = new Map<HandleId59, HTMLButtonElement>();
-  root.append(svg, interior);
+  root.append(svg, interior, pathPoints);
   for (const id of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w', 'rotate'] as HandleId59[]) {
     const handle = el('button', `transform59-handle handle-${id}`);
     handle.type = 'button';
@@ -5905,7 +6410,10 @@ function ensureTransformOverlay59(): TransformOverlay59 {
     }));
   });
   ui.previewStage.append(root);
-  transformOverlay59 = { root, svg, polygon, rotateLine, interior, handles };
+  transformOverlay59 = {
+    root, svg, polygon, rotateLine, interior, handles,
+    pathLine, pathHandleLines, pathPoints, pathSignature: '',
+  };
   return transformOverlay59;
 }
 
@@ -6023,6 +6531,294 @@ function syncTransformHandles59(scene: SceneEvaluation | null): void {
   overlay.interior.style.transform =
     `translate(-50%, -50%) rotate(${found.box.transform.rotation}deg)`;
   overlay.interior.style.cursor = found.locked ? 'not-allowed' : 'move';
+  if (scene) syncMotionPath61(scene, found, toCss);
+}
+
+/** Display offset between the clip's own animated position and the
+ *  painted layer (parent/animation/transition/camera at the playhead),
+ *  applied constantly to every path point. */
+function motionPathDelta61(
+  scene: SceneEvaluation, clip: Clip,
+): Point59 {
+  const layer = scene.layers.find((l) => l.clipId === clip.id);
+  const localFrame = Math.min(clipDurationFrames(clip) - 1,
+    Math.max(0, store.state.session.playheadFrame - clip.startFrame));
+  const animated = evaluateClipAnimated(clip, localFrame);
+  if (!layer) return { x: 0, y: 0 };
+  return {
+    x: layer.transform.x - animated.transform.x,
+    y: layer.transform.y - animated.transform.y,
+  };
+}
+
+/**
+ * 6.1 visible motion path: when the selected element has position
+ * keyframes, draw the evaluated path (spatial bezier + easing, so
+ * sample spacing shows speed), its points, and the selected point's
+ * spatial handles on the preview overlay. Dragging a point moves that
+ * keyframe (one undo step per drag); dragging a handle edits the
+ * spatial bezier; double-clicking the line inserts a point there.
+ * Timing between points is the keyframe timing itself.
+ */
+function syncMotionPath61(
+  scene: SceneEvaluation,
+  found: { box: TransformBox59; clipId: string; locked: boolean },
+  toCss: (p: Point59) => Point59,
+): void {
+  const overlay = ensureTransformOverlay59();
+  const selected = selectedClip();
+  const clip = selected?.clip;
+  const track = clip?.keyframes?.position ?? [];
+  const points = clip && clip.id === found.clipId
+    ? motionPathPoints61(track) : [];
+  if (!clip || points.length === 0) {
+    overlay.pathLine.setAttribute('points', '');
+    overlay.pathHandleLines.forEach((l) => l.setAttribute('x1', '-10'));
+    if (overlay.pathSignature !== '') {
+      overlay.pathSignature = '';
+      overlay.pathPoints.replaceChildren();
+    }
+    return;
+  }
+  const s = seq();
+  const delta = motionPathDelta61(scene, clip);
+  const toSeq = (value: [number, number]): Point59 => ({
+    x: s.width / 2 + value[0] + delta.x,
+    y: s.height / 2 + value[1] + delta.y,
+  });
+  const samples = sampleMotionPath61(
+    track, [clip.transform.x, clip.transform.y]);
+  overlay.pathLine.setAttribute('points', samples
+    .map((sample) => {
+      const css = toCss(toSeq([sample.x, sample.y]));
+      return `${css.x},${css.y}`;
+    })
+    .join(' '));
+  const selectedFrame = motionPathSelected61?.clipId === clip.id
+    ? motionPathSelected61.frame : null;
+  const signature = `${clip.id}|${points.map((pt) => pt.frame).join(',')}`
+    + `|${selectedFrame ?? ''}|${found.locked ? 'locked' : ''}`;
+  if (signature !== overlay.pathSignature) {
+    overlay.pathSignature = signature;
+    overlay.pathPoints.replaceChildren();
+    for (const point of points) {
+      const btn = el('button',
+        `motionpath61-point${point.frame === selectedFrame ? ' selected' : ''}`);
+      btn.type = 'button';
+      btn.dataset.pathFrame61 = String(point.frame);
+      btn.title = `نقطة مسار عند إطار ${point.frame} — اسحب لنقلها، انقر للانتقال إليها`;
+      btn.setAttribute('aria-label', btn.title);
+      btn.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        startMotionPathDrag61('point', point.frame, ev);
+      });
+      overlay.pathPoints.append(btn);
+    }
+    const selPoint = points.find((pt) => pt.frame === selectedFrame);
+    if (selPoint) {
+      for (const side of ['in', 'out'] as const) {
+        const btn = el('button', 'motionpath61-handle');
+        btn.type = 'button';
+        btn.dataset.pathHandle61 = side;
+        btn.title = side === 'in'
+          ? 'مقبض المسار المكاني الداخل — اسحب لتعديل انحناء المسار'
+          : 'مقبض المسار المكاني الخارج — اسحب لتعديل انحناء المسار';
+        btn.setAttribute('aria-label', btn.title);
+        btn.addEventListener('pointerdown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          startMotionPathDrag61(side, selPoint.frame, ev);
+        });
+        overlay.pathPoints.append(btn);
+      }
+    }
+  }
+  // Reposition buttons (values change during drags/playback).
+  for (const child of [...overlay.pathPoints.children] as HTMLElement[]) {
+    if (child.dataset.pathFrame61 !== undefined) {
+      const point = points.find(
+        (pt) => pt.frame === Number(child.dataset.pathFrame61));
+      if (!point) continue;
+      const css = toCss(toSeq([point.x, point.y]));
+      child.style.left = `${css.x}px`;
+      child.style.top = `${css.y}px`;
+    } else if (child.dataset.pathHandle61) {
+      const selPoint = points.find((pt) => pt.frame === selectedFrame);
+      if (!selPoint) continue;
+      const side = child.dataset.pathHandle61 as 'in' | 'out';
+      const offset = selPoint.spatial?.[side]
+        ?? (side === 'in' ? [-48, 0] : [48, 0]) as [number, number];
+      const css = toCss(toSeq(
+        [selPoint.x + offset[0], selPoint.y + offset[1]]));
+      child.style.left = `${css.x}px`;
+      child.style.top = `${css.y}px`;
+    }
+  }
+  const selPoint = points.find((pt) => pt.frame === selectedFrame);
+  overlay.pathHandleLines.forEach((line, i) => {
+    if (!selPoint) { line.setAttribute('x1', '-10'); return; }
+    const side = i === 0 ? 'in' : 'out';
+    const offset = selPoint.spatial?.[side]
+      ?? (side === 'in' ? [-48, 0] : [48, 0]) as [number, number];
+    const from = toCss(toSeq([selPoint.x, selPoint.y]));
+    const to = toCss(toSeq(
+      [selPoint.x + offset[0], selPoint.y + offset[1]]));
+    line.setAttribute('x1', String(from.x));
+    line.setAttribute('y1', String(from.y));
+    line.setAttribute('x2', String(to.x));
+    line.setAttribute('y2', String(to.y));
+  });
+}
+
+function startMotionPathDrag61(
+  kind: MotionPathDrag61['kind'], frame: number, ev: PointerEvent,
+): void {
+  if (pickMode || boxPickCallback || features52.editMode !== 'none') return;
+  const found = selectedClip();
+  if (!found) return;
+  if (found.track.locked) {
+    setStatus(
+      `المسار «${found.track.name}» مقفل — افتح قفله أولاً لتعديل مسار الحركة`,
+      true);
+    return;
+  }
+  const clip = found.clip;
+  const track = clip.keyframes?.position ?? [];
+  const kf = track.find((k) => k.frame === frame);
+  if (!kf || !Array.isArray(kf.value)) return;
+  motionPathSelected61 = { clipId: clip.id, frame };
+  const s = seq();
+  const scene = evaluateScene(
+    store.state.project, s.id, store.state.session.playheadFrame,
+    { motionBlurSampleCap: 8 });
+  const drag: MotionPathDrag61 = {
+    clipId: clip.id, frame, kind,
+    delta: motionPathDelta61(scene, clip),
+    startValue: [kf.value[0]!, kf.value[1]!],
+    moved: false,
+  };
+  motionPathDrag61 = drag;
+  const label = kind === 'point' ? 'نقل نقطة مسار' : 'مقبض مسار مكاني';
+  try {
+    store.beginTransaction(label);
+  } catch {
+    motionPathDrag61 = null;
+    return;
+  }
+  const onMove = (moveEv: PointerEvent): void => {
+    if (!motionPathDrag61) return;
+    drag.moved = true;
+    const pointer = pointerSeqPoint59(moveEv);
+    const value: [number, number] = [
+      pointer.x - s.width / 2 - drag.delta.x,
+      pointer.y - s.height / 2 - drag.delta.y,
+    ];
+    try {
+      store.updateTransaction((state) => {
+        const target = findClip(activeSequence(state), drag.clipId);
+        if (!target) return state;
+        const posTrack = target.clip.keyframes?.position ?? [];
+        const current = posTrack.find((k) => k.frame === drag.frame);
+        if (!current) return state;
+        let nextKf = clone(current);
+        if (drag.kind === 'point') {
+          nextKf = { ...nextKf, value };
+        } else {
+          const offset: [number, number] = [
+            value[0] - drag.startValue[0],
+            value[1] - drag.startValue[1],
+          ];
+          const spatial = current.spatial
+            ? clone(current.spatial)
+            : {
+              in: [-offset[0], -offset[1]] as [number, number],
+              out: [offset[0], offset[1]] as [number, number],
+            };
+          spatial[drag.kind] = offset;
+          nextKf = { ...nextKf, spatial };
+        }
+        return setClipKeyframes(state, drag.clipId, {
+          ...(target.clip.keyframes ?? {}),
+          position: upsertKeyframe(posTrack, nextKf),
+        });
+      });
+      setStatus(label);
+    } catch (e) {
+      setStatus(errText(e), true);
+    }
+    render({ skipLibrary: true });
+  };
+  const finish = (commit: boolean): void => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('keydown', onKey, true);
+    const wasDrag = motionPathDrag61;
+    motionPathDrag61 = null;
+    if (!wasDrag) return;
+    if (commit) store.commitTransaction();
+    else store.cancelTransaction();
+    suppressPreviewClick59 = Date.now() + 250;
+    if (commit && !wasDrag.moved && wasDrag.kind === 'point') {
+      const target = selectedClip();
+      if (target) setPlayhead(target.clip.startFrame + wasDrag.frame);
+    }
+    if (commit && wasDrag.moved) announce(label);
+    render();
+  };
+  const onUp = (): void => finish(true);
+  const onKey = (keyEv: KeyboardEvent): void => {
+    if (keyEv.key !== 'Escape' || !motionPathDrag61) return;
+    keyEv.preventDefault();
+    keyEv.stopPropagation();
+    finish(false);
+    setStatus('أُلغي تعديل مسار الحركة');
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('keydown', onKey, true);
+  render({ skipLibrary: true });
+}
+
+/** Double-click on the path line inserts a keyframe at the nearest
+ *  path time, exactly on the curve (motion unchanged). */
+function insertMotionPathPoint61(ev: MouseEvent): void {
+  const found = selectedClip();
+  if (!found) return;
+  if (found.track.locked) {
+    setStatus(
+      `المسار «${found.track.name}» مقفل — افتح قفله أولاً لتعديل مسار الحركة`,
+      true);
+    return;
+  }
+  const clip = found.clip;
+  const track = clip.keyframes?.position ?? [];
+  if (track.length < 2) return;
+  const s = seq();
+  const scene = evaluateScene(
+    store.state.project, s.id, store.state.session.playheadFrame,
+    { motionBlurSampleCap: 8 });
+  const delta = motionPathDelta61(scene, clip);
+  const pointer = pointerSeqPoint59(ev as PointerEvent);
+  const nearest = nearestMotionPathFrame61(track, {
+    x: pointer.x - s.width / 2 - delta.x,
+    y: pointer.y - s.height / 2 - delta.y,
+  }, [clip.transform.x, clip.transform.y]);
+  if (!nearest) return;
+  const frame = Math.round(nearest.frame);
+  if (track.some((kf) => kf.frame === frame)) {
+    motionPathSelected61 = { clipId: clip.id, frame };
+    render({ skipLibrary: true });
+    return;
+  }
+  if (run('إضافة نقطة مسار', (state) => setClipKeyframes(
+    state, clip.id, {
+      ...(clip.keyframes ?? {}),
+      position: insertMotionPathKeyframe61(track, frame),
+    }))) {
+    motionPathSelected61 = { clipId: clip.id, frame };
+    setStatus(`أُضيفت نقطة مسار عند إطار ${frame}`);
+  }
 }
 
 function pointerSeqPoint59(ev: PointerEvent): Point59 {
@@ -6614,6 +7410,12 @@ const commandHandlers: Record<string, () => void> = {
   'panel.toggleAudio': () => toggleAudioPanel(),
   'panel.toggleMotion': () => toggleMotionPanel(),
   'panel.toggleCaptions': () => toggleCaptionsPanel(),
+  // 6.1: Alt+1..5 jump straight to an Inspector tab.
+  'inspector.tabBasic': () => showInspectorTab61('basic'),
+  'inspector.tabAppearance': () => showInspectorTab61('appearance'),
+  'inspector.tabMotion': () => showInspectorTab61('motion'),
+  'inspector.tabColor': () => showInspectorTab61('color'),
+  'inspector.tabAdvanced': () => showInspectorTab61('advanced'),
   'app.commandPalette': () => commandPalette.toggle(),
   'app.settings': () => toggleSettingsPanel(),
   'app.aboutDeveloper': () => openAboutDeveloper59(),
@@ -7180,7 +7982,7 @@ if (new URLSearchParams(window.location.search).has('smoke')) {
       [...document.querySelectorAll('button')]
         .find((b) => b.textContent?.includes('تخط'))?.click();
       await ensureShapeImage('031_heart');
-      const project = makeProject('اختبار 6.0.1');
+      const project = makeProject('اختبار 6.1');
       const sequence = project.sequences[0]!;
       sequence.width = 1280;
       sequence.height = 720;
@@ -7265,6 +8067,449 @@ if (new URLSearchParams(window.location.search).has('smoke')) {
     clip60(id: string): unknown {
       const found = findClip(seq(), id);
       return found ? JSON.parse(JSON.stringify(found.clip)) : null;
+    },
+    /** 6.1 phase C verification: fast-moving text with spatial
+     *  position keyframes + temporal motion blur; measures preview
+     *  pixel spread on/off, motion-path overlay DOM, Motion panel and
+     *  Inspector Motion tab contents, render timing. Leaves the scene
+     *  staged (blur on, path visible) for the screenshot. */
+    async stage61Motion(): Promise<Record<string, unknown>> {
+      document.querySelectorAll('.modal51-backdrop')
+        .forEach((n) => n.remove());
+      document.querySelectorAll<HTMLElement>('.chapters-overlay')
+        .forEach((n) => { n.hidden = true; });
+      document.querySelectorAll('[class*="tour"], [class*="onboarding"]')
+        .forEach((n) => { if (n instanceof HTMLElement) n.remove(); });
+      const project = makeProject('اختبار حركة 6.1');
+      const sequence = project.sequences[0]!;
+      sequence.width = 1280;
+      sequence.height = 720;
+      let state: EditorState = { project, session: makeSession(project) };
+      const bg = addElementClip(state, {
+        kind: 'background', name: 'خلفية', sourceIn: 0, sourceOut: 150,
+        background: { type: 'gradient', color1: '#0b1020', color2: '#1e3a8a', angle: 135 },
+      });
+      state = bg.state;
+      state = addTrack(state, 'video').state;
+      const text = addElementClip(state, {
+        kind: 'text', name: 'نص متحرك', text: 'حركة سريعة',
+        sourceIn: 0, sourceOut: 150,
+        textStyle: { ...defaultTextStyle(), fontSize: 110, color: '#ffffff' },
+        transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+      });
+      state = text.state;
+      state = setClipKeyframes(state, text.clipId, {
+        position: [
+          {
+            frame: 0, value: [-420, 140], easing: 'bezier',
+            bezier: [0.42, 0, 0.58, 1],
+            spatial: { in: [0, 0], out: [160, -260] },
+          },
+          {
+            frame: 60, value: [420, 140], easing: 'linear',
+            spatial: { in: [-160, -260], out: [0, 0] },
+          },
+        ],
+      });
+      state = updateClipProps(state, text.clipId, {
+        motionBlur: { enabled: true, shutterAngleDeg: 360, samples: 16 },
+      });
+      validateProject(JSON.parse(JSON.stringify(state.project)));
+      store.load(state);
+      selectedAssetId = null;
+      previewQuality = 1;
+      ui.previewQuality.value = '1';
+      setPlayhead(30);
+      selectAndReveal59([text.clipId]);
+      render();
+      const measureSpread = (): number => {
+        render({ light: true });
+        const pixels = compositor.readPixels();
+        const pw = compositor.width; const ph = compositor.height;
+        let minX = pw; let maxX = -1;
+        for (let y = Math.floor(ph * 0.3); y < ph * 0.75; y++) {
+          for (let x = 0; x < pw; x++) {
+            const i = (y * pw + x) * 4;
+            if (pixels[i]! + pixels[i + 1]! + pixels[i + 2]! > 420) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+            }
+          }
+        }
+        return maxX >= minX ? maxX - minX + 1 : 0;
+      };
+      const spreadOn = measureSpread();
+      const timeRenders = (): number => {
+        const times: number[] = [];
+        for (let i = 0; i < 25; i++) {
+          const t0 = performance.now();
+          render({ light: true });
+          times.push(performance.now() - t0);
+        }
+        times.sort((a, b) => a - b);
+        return Math.round(times[12]! * 10) / 10;
+      };
+      const renderMsOn = timeRenders();
+      store.load(updateClipProps(store.state, text.clipId, {
+        motionBlur: { enabled: false, shutterAngleDeg: 360, samples: 16 },
+      }));
+      selectAndReveal59([text.clipId]);
+      setPlayhead(30);
+      render();
+      const spreadOff = measureSpread();
+      const renderMsOff = timeRenders();
+      store.load(updateClipProps(store.state, text.clipId, {
+        motionBlur: { enabled: true, shutterAngleDeg: 360, samples: 16 },
+      }));
+      selectAndReveal59([text.clipId]);
+      setPlayhead(30);
+      render();
+      const pathPoints = document.querySelectorAll('.motionpath61-point').length;
+      const pathLine = document.querySelector('.motionpath61-line');
+      const pathLineVisible = Boolean(pathLine
+        && (pathLine as SVGElement).style.display !== 'none'
+        && (pathLine.getAttribute('points') ?? '').length > 10);
+      const firstPoint = document.querySelector('.motionpath61-point');
+      if (firstPoint) {
+        const rect = firstPoint.getBoundingClientRect();
+        const opts = {
+          bubbles: true, pointerId: 1, pointerType: 'mouse',
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+        };
+        firstPoint.dispatchEvent(new PointerEvent('pointerdown', opts));
+        window.dispatchEvent(new PointerEvent('pointerup', opts));
+      }
+      const pathHandles = document.querySelectorAll('.motionpath61-handle').length;
+      setPlayhead(30);
+      render();
+      toggleMotionPanel(true);
+      render();
+      const motionPanel = document.getElementById('motion-panel');
+      const motionText = motionPanel?.textContent ?? '';
+      const easeSelect = [...(motionPanel?.querySelectorAll('select') ?? [])]
+        .find((sel) => [...sel.options].some((o) => o.textContent?.includes('Ease In')));
+      const inspectorTab = [...document.querySelectorAll('button')]
+        .find((b) => (b.getAttribute('aria-label') ?? b.title ?? '')
+          .includes('الحركة'));
+      inspectorTab?.click();
+      render();
+      const inspectorText = document.getElementById('inspector-body')
+        ?.textContent ?? '';
+      const clip = findClip(seq(), text.clipId)?.clip;
+      return {
+        ok: spreadOn > spreadOff && pathPoints === 2 && pathLineVisible
+          && pathHandles >= 1
+          && motionText.includes('التمويه الحركي')
+          && motionText.includes('قوالب الحركة')
+          && Boolean(easeSelect)
+          && inspectorText.includes('التمويه الحركي'),
+        compositorMode: compositor.mode,
+        spreadOn, spreadOff, renderMsOn, renderMsOff,
+        pathPoints, pathLineVisible, pathHandles,
+        motionPanelHasBlur: motionText.includes('التمويه الحركي'),
+        motionPanelHasPresets: motionText.includes('قوالب الحركة'),
+        motionPanelHasFloating: motionText.includes('طفو'),
+        easeOptions: easeSelect
+          ? [...easeSelect.options].map((o) => o.textContent) : [],
+        inspectorHasBlur: inspectorText.includes('التمويه الحركي'),
+        clipMotionBlur: clip?.motionBlur ?? null,
+        motionPanelHidden: motionPanel?.hidden ?? null,
+        motionTextSample: motionText.slice(0, 300),
+      };
+    },
+    /** 6.1 final verification scene (smoke only): media-shaped staged
+     *  audio, background, adjustment with HSL grade, text with drop
+     *  shadow + new effects + custom order + motion blur + position
+     *  keyframes, shape, motion element and caption. Shared by the
+     *  screenshot staging and the final checks below. */
+    async build61Scene(): Promise<Record<string, string>> {
+      document.querySelectorAll('.modal51-backdrop')
+        .forEach((n) => n.remove());
+      document.querySelectorAll<HTMLElement>('.chapters-overlay')
+        .forEach((n) => { n.hidden = true; });
+      document.querySelectorAll('[class*="tour"], [class*="onboarding"]')
+        .forEach((n) => { if (n instanceof HTMLElement) n.remove(); });
+      await ensureShapeImage('031_heart');
+      const project = makeProject('اختبار 6.1');
+      const sequence = project.sequences[0]!;
+      sequence.width = 1280;
+      sequence.height = 720;
+      const audioAsset: MediaAsset = {
+        id: newId(), name: 'صوت.wav', kind: 'audio', state: 'online',
+        size: 1_000_000, mtimeMs: 1700000000000,
+        contentHash: 'b'.repeat(64),
+        probe: {
+          durationSec: 5, audioCodec: 'pcm_s16le', channels: 2,
+          sampleRate: 48000,
+        },
+        relPath: 'audio.wav',
+      };
+      project.mediaPool.push(audioAsset);
+      let state: EditorState = { project, session: makeSession(project) };
+      const trackOf = (kind: TrackKind, index = 0) =>
+        activeSequence(state).tracks.filter((t) => t.kind === kind)[index]!;
+      const ids: Record<string, string> = {};
+      const bg = addElementClip(state, {
+        kind: 'background', name: 'خلفية', sourceIn: 0, sourceOut: 150,
+        background: { type: 'gradient', color1: '#0b1020', color2: '#155e63', angle: 135 },
+      });
+      state = bg.state; ids.background = bg.clipId;
+      const adjustment = addClip(state, {
+        trackId: trackOf('adjustment').id, kind: 'adjustment',
+        name: 'تعديل ألوان', startFrame: 0, sourceIn: 0, sourceOut: 150,
+      });
+      state = adjustment.state; ids.adjustment = adjustment.clipId;
+      state = updateClipProps(state, adjustment.clipId, {
+        grade: {
+          ...defaultColorGrade(), exposure: 0.3, saturation: 1.2,
+          highlights: 0.2, shadows: -0.15,
+          hsl: {
+            red: { hue: 35, saturation: 0.3, luminance: 0.1, feather: 0.6 },
+            blue: { hue: -20, saturation: 0.25, luminance: 0 },
+          },
+        },
+      });
+      const audio = addClip(state, {
+        trackId: trackOf('audio', 0).id, kind: 'media', name: 'صوت',
+        mediaId: audioAsset.id, startFrame: 0, sourceIn: 0, sourceOut: 150,
+      });
+      state = audio.state; ids.audio = audio.clipId;
+      state = addTrack(state, 'video').state;
+      const text = addElementClip(state, {
+        kind: 'text', name: 'عنوان', text: 'YOUS-PRO 6.1',
+        sourceIn: 0, sourceOut: 150,
+        textStyle: { ...defaultTextStyle(), fontSize: 92, color: '#ffffff' },
+        transform: { x: 0, y: -60, scale: 1, rotation: 12 },
+      });
+      state = text.state; ids.text = text.clipId;
+      state = setClipKeyframes(state, text.clipId, {
+        position: [
+          { frame: 0, value: [-320, -60], easing: 'bezier', bezier: [0.42, 0, 0.58, 1], spatial: { in: [0, 0], out: [140, -180] } },
+          { frame: 75, value: [320, -60], easing: 'linear', spatial: { in: [-140, -180], out: [0, 0] } },
+        ],
+      });
+      const style = normalizeLayerStyle59(undefined);
+      style.dropShadow = {
+        enabled: true, color: '#000000', offsetX: 10, offsetY: 14,
+        blurPx: 18, spreadPx: 2, opacity: 0.65,
+      };
+      style.shadows = [{
+        enabled: true, color: '#00c2a8', offsetX: -8, offsetY: -8,
+        blurPx: 24, spreadPx: 0, opacity: 0.4,
+      }];
+      style.innerShadow = {
+        enabled: true, color: '#000000', offsetX: 3, offsetY: 4,
+        blurPx: 8, opacity: 0.35,
+      };
+      style.gradientStroke = {
+        enabled: true, color1: '#00c2a8', color2: '#f59e0b',
+        angleDeg: 45, sizePx: 3, opacity: 0.9,
+      };
+      state = updateClipProps(state, text.clipId, {
+        opacity: 0.85,
+        layerStyle: style,
+        motionBlur: { enabled: true, shutterAngleDeg: 270, samples: 16 },
+        effects: {
+          ...defaultClipEffects(),
+          glow: { enabled: true, intensity: 0.7, radiusPx: 24, threshold: 0.4 },
+          directionalBlur: { enabled: true, angleDeg: 25, distancePx: 14 },
+          noise: { enabled: true, amount: 0.12, sizePx: 2, seed: 7, monochrome: false },
+          effectOrder: ['glow', 'directionalBlur', 'noise', 'blur',
+            'pixelate', 'lens', 'distortion', 'sharpen', 'chromatic', 'grain'],
+        },
+      });
+      state = addTrack(state, 'video').state;
+      const shape = addElementClip(state, {
+        kind: 'shape', name: 'شكل', sourceIn: 0, sourceOut: 150,
+        shape: { catalogId: '031_heart', width: 260, height: 260, flipX: false, flipY: false },
+        transform: { x: -430, y: 170, scale: 1, rotation: 0 },
+      });
+      state = shape.state; ids.shape = shape.clipId;
+      state = addTrack(state, 'video').state;
+      const motion = addClip(state, {
+        trackId: trackOf('video', 0).id, kind: 'motion', name: 'موشن',
+        startFrame: 0, sourceIn: 0, sourceOut: 150,
+        motion: defaultMotionStyle('bar'),
+        transform: { x: 400, y: 170, scale: 0.7, rotation: 0 },
+      });
+      state = motion.state; ids.motion = motion.clipId;
+      const caption = addClip(state, {
+        trackId: trackOf('caption').id, kind: 'caption', name: 'كابشن',
+        startFrame: 0, sourceIn: 0, sourceOut: 150, text: 'نص الترجمة',
+      });
+      state = caption.state; ids.caption = caption.clipId;
+      validateProject(JSON.parse(JSON.stringify(state.project)));
+      store.load(state);
+      selectedAssetId = null;
+      previewQuality = 1;
+      ui.previewQuality.value = '1';
+      setPlayhead(38);
+      selectAndReveal59([text.clipId]);
+      render();
+      return ids;
+    },
+    /** 6.1 screenshot staging: same scene, panel per shot kind. */
+    async stage61Shot(kind: string): Promise<Record<string, unknown>> {
+      const ids = await testApi.build61Scene();
+      const wait = () => new Promise((r) => setTimeout(r, 80));
+      if (kind === 'color') {
+        selectAndReveal59([ids.adjustment!]);
+        render();
+        toggleColorPanel(true);
+        render();
+        await wait();
+        document.querySelector('.ui61-hsl-ranges')
+          ?.scrollIntoView({ block: 'center' });
+        await wait();
+      } else if (kind === 'effects') {
+        toggleColorPanel(false);
+        selectAndReveal59([ids.text!]);
+        showInspectorTab61('appearance');
+        render();
+        await wait();
+        const expand = [...document.querySelectorAll<HTMLButtonElement>(
+          '.insp61-groups-btn')][0];
+        expand?.click();
+        await wait();
+        document.querySelector(
+          '[data-panel60="appearance"] [data-group60="effects"]')
+          ?.scrollIntoView({ block: 'start' });
+        await wait();
+      } else {
+        toggleColorPanel(false);
+        selectAndReveal59([ids.text!]);
+        showInspectorTab61('motion');
+        toggleMotionPanel(true);
+        render();
+        await wait();
+      }
+      render({ light: true });
+      return { ok: true, kind, ids };
+    },
+    /** 6.1 phase D final checks: five tabs, tooltips, scrub, resets,
+     *  group persistence, Alt+tab command, save/reopen round-trip. */
+    async stage61Final(): Promise<Record<string, unknown>> {
+      const ids = await testApi.build61Scene();
+      const wait = () => new Promise((r) => setTimeout(r, 60));
+      await wait();
+      const clip = (id: string) => findClip(seq(), id)!.clip;
+      const body = document.getElementById('inspector-body')!;
+      const tabBtn = (tab: string) => body.querySelector<HTMLButtonElement>(
+        `.insp60-tab[data-tab60="${tab}"]`);
+      const tabs: Record<string, { groups: number; controls: number }> = {};
+      for (const tab of ['basic', 'appearance', 'motion', 'color', 'advanced']) {
+        tabBtn(tab)?.click();
+        await wait();
+        const panel = body.querySelector(`[data-panel60="${tab}"]`);
+        tabs[tab] = {
+          groups: panel?.querySelectorAll('details.insp60-group').length ?? 0,
+          controls: panel?.querySelectorAll('input, select, button').length ?? 0,
+        };
+      }
+      const titled = [...body.querySelectorAll('[title]')]
+        .filter((n) => (n.getAttribute('title') ?? '').length > 10);
+      const scrubHints = titled.filter((n) =>
+        (n.getAttribute('title') ?? '').includes('اسحب التسمية')).length;
+      const resetButtons = body.querySelectorAll('.insp61-reset').length;
+      const groupResets = body.querySelectorAll('.insp61-group-reset').length;
+
+      // Scrub opacity by dragging its label: 0.85 - 30px*0.01 = 0.55.
+      tabBtn('appearance')?.click();
+      await wait();
+      const opacityRow = [...body.querySelectorAll<HTMLElement>('.slider-row')]
+        .find((r) => (r.dataset.label61 ?? '').includes('الشفافية'));
+      const opacityLabel = opacityRow?.querySelector<HTMLElement>(
+        '.insp61-scrub-label');
+      const beforeScrub = clip(ids.text!).opacity;
+      if (opacityLabel) {
+        const r = opacityLabel.getBoundingClientRect();
+        const x = r.left + 4; const y = r.top + r.height / 2;
+        opacityLabel.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, pointerId: 1, button: 0, clientX: x, clientY: y,
+        }));
+        window.dispatchEvent(new PointerEvent('pointermove', {
+          bubbles: true, pointerId: 1, clientX: x - 30, clientY: y,
+        }));
+        window.dispatchEvent(new PointerEvent('pointerup', {
+          bubbles: true, pointerId: 1, clientX: x - 30, clientY: y,
+        }));
+      }
+      await wait();
+      const afterScrub = clip(ids.text!).opacity;
+      store.undo(); render(); await wait();
+      const afterScrubUndo = clip(ids.text!).opacity;
+
+      // Per-property reset: rotation 12 -> 0, then undo restores.
+      showInspectorTab61('basic');
+      await wait();
+      const rotRow = [...document.querySelectorAll<HTMLElement>(
+        '#inspector-body .slider-row')]
+        .find((r) => (r.dataset.label61 ?? '').includes('الدوران'));
+      const rotBefore = clip(ids.text!).transform.rotation;
+      rotRow?.querySelector<HTMLButtonElement>('.insp61-reset')?.click();
+      await wait();
+      const rotAfterReset = clip(ids.text!).transform.rotation;
+      store.undo(); render(); await wait();
+      const rotAfterUndo = clip(ids.text!).transform.rotation;
+
+      // Group toggle persists into Preferences uiState.
+      showInspectorTab61('appearance');
+      await wait();
+      const closedGroup = [...document.querySelectorAll<HTMLDetailsElement>(
+        '#inspector-body details.insp60-group')].find((d) => !d.open);
+      const closedId = closedGroup
+        ? `${closedGroup.dataset.tab60}:${closedGroup.dataset.group60}` : null;
+      closedGroup?.querySelector('summary')?.click();
+      await wait();
+      const persistedGroups = preferences.uiState.inspectorGroups;
+
+      // Alt+3 command lands on the Motion tab.
+      executeCommand('inspector.tabMotion');
+      await wait();
+      const motionTabActive = document.querySelector(
+        '.insp60-tab[data-tab60="motion"]')?.classList.contains('active');
+
+      // Save/reopen: JSON round-trip through the real validator.
+      const saved = JSON.stringify(store.state.project);
+      const reopened = validateProject(JSON.parse(saved));
+      const reText = reopened.sequences[0]!.tracks
+        .flatMap((t) => t.clips).find((c) => c.id === ids.text)!;
+      const reAdj = reopened.sequences[0]!.tracks
+        .flatMap((t) => t.clips).find((c) => c.id === ids.adjustment)!;
+      const roundTrip = {
+        hslRedHue: reAdj.grade.hsl?.red?.hue ?? null,
+        effectOrderFirst: reText.effects?.effectOrder?.[0] ?? null,
+        directionalBlur: reText.effects?.directionalBlur?.distancePx ?? null,
+        dropShadow: reText.layerStyle?.dropShadow?.blurPx ?? null,
+        extraShadows: reText.layerStyle?.shadows?.length ?? null,
+        motionBlurSamples: reText.motionBlur?.samples ?? null,
+        positionKeyframes: reText.keyframes?.position?.length ?? null,
+      };
+      const ok = Object.values(tabs).every((t) => t.groups >= 1 && t.controls > 0)
+        && titled.length >= 20 && scrubHints >= 5
+        && resetButtons >= 10 && groupResets >= 2
+        && Math.abs(beforeScrub - 0.85) < 1e-9
+        && Math.abs(afterScrub - 0.55) < 0.02
+        && Math.abs(afterScrubUndo - 0.85) < 1e-9
+        && rotBefore === 12 && rotAfterReset === 0 && rotAfterUndo === 12
+        && Boolean(closedId && persistedGroups?.includes(closedId))
+        && motionTabActive === true
+        && roundTrip.hslRedHue === 35
+        && roundTrip.effectOrderFirst === 'glow'
+        && roundTrip.directionalBlur === 14
+        && roundTrip.dropShadow === 18
+        && roundTrip.extraShadows === 1
+        && roundTrip.motionBlurSamples === 16
+        && roundTrip.positionKeyframes === 2;
+      return {
+        ok, tabs, titledCount: titled.length, scrubHints,
+        resetButtons, groupResets,
+        beforeScrub, afterScrub, afterScrubUndo,
+        rotBefore, rotAfterReset, rotAfterUndo,
+        closedId, persistedGroups, motionTabActive, roundTrip,
+        appVersion: APP_VERSION,
+      };
     },
     /** 5.9 actual-UI verification: project settings, bulk edit,
      *  transform handles, direct text edit, library drops, blending

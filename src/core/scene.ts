@@ -35,7 +35,7 @@ import {
   type AssetKind, type AssetState, type BackgroundStyle, type BlendMode, type Clip,
   type ClipMask,
   type ColorAdjust, type ColorGrade, type DuckingSettings, type MasterAudio,
-  type MediaAsset, type Project, type Rational, type Sequence,
+  type MediaAsset, type MotionBlurSettings61, type Project, type Rational, type Sequence,
   type ShapeStyle, type TextStyle, type Track, type TrackAudio, type Transform,
 } from './model.js';
 import { evaluateAnimation, evaluateTransition } from './effects.js';
@@ -56,6 +56,19 @@ import {
   type CinematicPreset52, type ParticleStyle52,
 } from './content52.js';
 import type { BlurBrushMask52, VectorShape52 } from './gaps52.js';
+import {
+  MOTION_BLUR_LIMITS61, isMotionBlurActive61, motionBlurOffsets61,
+} from './motion61.js';
+
+/** 6.1 temporal motion blur attached to a layer: the same layer
+ *  re-evaluated at sub-frame offsets around the frame (null where the
+ *  element does not exist at that sub-time). The compositor averages
+ *  the variants premultiplied; preview and export share this data. */
+export interface SceneMotionBlur61 {
+  settings: MotionBlurSettings61;
+  offsets: number[];
+  variants: (SceneLayer | null)[];
+}
 
 /** Maximum nested-sequence depth below the evaluated sequence. */
 export const MAX_NEST_DEPTH = 8;
@@ -111,6 +124,8 @@ interface SceneLayerBase {
   rgbShiftPx?: number;
   /** Clip-local progress 0..1 for motion/vfx/background animation. */
   progress?: number;
+  /** 6.1 temporal motion blur variants (visual layers only). */
+  motionBlur?: SceneMotionBlur61;
 }
 
 export interface MediaSceneLayer extends SceneLayerBase {
@@ -283,6 +298,8 @@ interface NestContext {
   audioEnabled: boolean;
   /** Mask inherited from a containing sequence clip (phase 6). */
   mask?: ClipMask;
+  /** 6.1 motion blur inherited from a containing sequence clip. */
+  motionBlur?: MotionBlurSettings61;
 }
 
 function rootContext(sequenceId: string): NestContext {
@@ -331,6 +348,8 @@ function enterNested(
     audioEnabled: ctx.audioEnabled && (track.kind === 'video' || track.kind === 'audio')
       && !track.muted && !clip.muted && !clip.frozen,
     mask: animated?.mask ?? clip.mask ?? ctx.mask,
+    motionBlur: isMotionBlurActive61(clip.motionBlur)
+      ? clip.motionBlur : ctx.motionBlur,
   };
 }
 
@@ -361,9 +380,128 @@ function findClipIn(seq: Sequence, clipId: string): { track: Track; clip: Clip }
   return undefined;
 }
 
-export function evaluateScene(project: Project, sequenceId: string, frame: number): SceneEvaluation {
+export interface EvaluateSceneOptions61 {
+  /** Cap motion-blur samples per layer (preview smoothness); export
+   *  omits it and uses the full sample count. Same shutter span. */
+  motionBlurSampleCap?: number;
+}
+
+export function evaluateScene(
+  project: Project, sequenceId: string, frame: number,
+  options: EvaluateSceneOptions61 = {},
+): SceneEvaluation {
+  const scene = evaluateSceneInternal(project, sequenceId, Math.floor(frame));
+  attachMotionBlurVariants61(
+    project, sequenceId, scene, options.motionBlurSampleCap);
+  return scene;
+}
+
+/**
+ * 6.1: for every layer carrying active motion-blur settings, evaluate
+ * the scene at the layer's sub-frame offsets and attach the matching
+ * layer variants. Layers sharing settings share evaluations; the union
+ * of distinct offsets is capped (groups halve deterministically, then
+ * later groups are dropped to sharp) so a pathological project cannot
+ * make one frame cost unbounded evaluations. No motion blur anywhere
+ * = zero extra evaluations.
+ */
+function attachMotionBlurVariants61(
+  project: Project, sequenceId: string, scene: SceneEvaluation,
+  sampleCap: number | undefined,
+): void {
+  const targets = scene.layers.filter((l) => l.motionBlur);
+  if (targets.length === 0) return;
+  interface Group61 {
+    settings: MotionBlurSettings61;
+    count: number;
+    layers: SceneLayer[];
+  }
+  const groups = new Map<string, Group61>();
+  for (const layer of targets) {
+    const settings = layer.motionBlur!.settings;
+    const count = Math.min(settings.samples, sampleCap ?? settings.samples);
+    const key = `${settings.shutterAngleDeg}|${count}`;
+    const group = groups.get(key) ?? { settings, count, layers: [] };
+    group.layers.push(layer);
+    groups.set(key, group);
+  }
+  const offsetsOf = (g: Group61): number[] =>
+    motionBlurOffsets61(g.settings, g.count);
+  const unionSize = (): number => {
+    const union = new Set<string>();
+    for (const g of groups.values()) {
+      for (const o of offsetsOf(g)) union.add(o.toFixed(6));
+    }
+    return union.size;
+  };
+  while (unionSize() > MOTION_BLUR_LIMITS61.maxUnionOffsets) {
+    const largest = [...groups.values()]
+      .filter((g) => g.count > 2)
+      .sort((a, b) => b.count - a.count)[0];
+    if (!largest) break;
+    largest.count = Math.max(2, Math.floor(largest.count / 2));
+  }
+  // Still over the cap (many distinct settings): keep groups in layer
+  // order while they fit; the rest render sharp rather than unbounded.
+  const accepted = new Set<Group61>();
+  const acceptedOffsets = new Set<string>();
+  for (const group of groups.values()) {
+    const next = new Set(acceptedOffsets);
+    for (const o of offsetsOf(group)) next.add(o.toFixed(6));
+    if (next.size <= MOTION_BLUR_LIMITS61.maxUnionOffsets) {
+      accepted.add(group);
+      for (const key of next) acceptedOffsets.add(key);
+    }
+  }
+  for (const group of groups.values()) {
+    if (!accepted.has(group)) {
+      for (const layer of group.layers) delete layer.motionBlur;
+    }
+  }
+  const live = targets.filter((l) => l.motionBlur);
+  if (live.length === 0) return;
+  // Occurrence index per clipId, so nested duplicates match in order.
+  const occurrence = new Map<SceneLayer, number>();
+  const seen = new Map<string, number>();
+  for (const layer of scene.layers) {
+    const index = seen.get(layer.clipId) ?? 0;
+    occurrence.set(layer, index);
+    seen.set(layer.clipId, index + 1);
+  }
+  const subScenes = new Map<string, SceneEvaluation>();
+  const subSceneAt = (offset: number): SceneEvaluation => {
+    const key = offset.toFixed(6);
+    let sub = subScenes.get(key);
+    if (!sub) {
+      sub = evaluateSceneInternal(project, sequenceId, scene.frame + offset);
+      subScenes.set(key, sub);
+    }
+    return sub;
+  };
+  for (const group of accepted) {
+    const offsets = offsetsOf(group);
+    for (const layer of group.layers) {
+      const variants = offsets.map((offset) => {
+        const sub = subSceneAt(offset);
+        const matches = sub.layers.filter((l) => l.clipId === layer.clipId);
+        const variant = matches[occurrence.get(layer) ?? 0];
+        if (!variant) return null;
+        const clean = { ...variant };
+        delete clean.motionBlur;
+        return clean;
+      });
+      layer.motionBlur = { settings: group.settings, offsets, variants };
+    }
+  }
+}
+
+function evaluateSceneInternal(
+  project: Project, sequenceId: string, frame: number,
+): SceneEvaluation {
   const seq = requireSequence(project, sequenceId);
-  const at = Math.floor(frame);
+  // Fractional frames are the motion-blur sub-times: clip activity,
+  // keyframes, animation and camera all evaluate continuously.
+  const at = frame;
   const layers: SceneLayer[] = [];
   const audioLayers: AudioSceneLayer[] = [];
   const warnings: string[] = [];
@@ -611,6 +749,18 @@ export function evaluateScene(project: Project, sequenceId: string, frame: numbe
           ? clamp(localFrame / (clipDurationFrames(clip) - 1), 0, 1) : 1,
         ...(clip.blurBrush && clip.blurBrush.strokes.length ? { blurBrush: clip.blurBrush } : {}),
         ...(effective.rgbShiftPx ? { rgbShiftPx: effective.rgbShiftPx } : {}),
+        // 6.1 motion blur: the clip's own settings win, else inherit a
+        // containing sequence clip's. Adjustment/caption/sequence clips
+        // never carry it themselves (sequence leaves inherit above).
+        ...((() => {
+          if (clip.kind === 'adjustment' || clip.kind === 'caption'
+            || clip.kind === 'sequence') return {};
+          const settings = isMotionBlurActive61(clip.motionBlur)
+            ? clip.motionBlur : ctx.motionBlur;
+          return settings
+            ? { motionBlur: { settings, offsets: [], variants: [] } }
+            : {};
+        })()),
       };
       const visual = ctx.visualEnabled && !track.hidden;
       if (clip.kind === 'adjustment') {
@@ -634,6 +784,7 @@ export function evaluateScene(project: Project, sequenceId: string, frame: numbe
                 mask: undefined, freeMask: undefined, effects: undefined,
                 clipRect: undefined, clipCircle: undefined,
                 clipPolygon: undefined, clipRects: undefined,
+                motionBlur: undefined,
               });
             };
             const geo = letterboxGeometry52(cine.letterbox, current.width, current.height);
@@ -794,7 +945,8 @@ export function evaluateScene(project: Project, sequenceId: string, frame: numbe
   visit(seq, at, root);
   // Phase-5 caption cues burn in above everything, unaffected by camera.
   if (seq.captions.style.burnIn && seq.captions.cues.length > 0) {
-    const cue = cueAtTime(seq.captions.cues, framesToMs(Math.max(0, at), seq.fps));
+    const cue = cueAtTime(
+      seq.captions.cues, framesToMs(Math.max(0, Math.floor(at)), seq.fps));
     if (cue) {
       layers.push({
         clipId: `caption-cue:${cue.id}`, trackId: 'captions', name: 'كابشن',

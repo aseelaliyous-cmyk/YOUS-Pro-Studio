@@ -95,6 +95,8 @@ export interface ProjectSettingsPatch {
   fps?: Rational;
   sampleRate?: number;
   backgroundColor?: string;
+  /** 6.1 declared colour space (declaration + export tags only). */
+  colorSpace?: 'rec709' | 'srgb';
 }
 
 function fail(msg: string): never {
@@ -160,6 +162,10 @@ export function validateProjectSettingsPatch(
   if (patch.backgroundColor !== undefined
     && !/^#[0-9a-f]{6}$/i.test(patch.backgroundColor)) {
     errors.push('لون الخلفية يجب أن يكون بصيغة #rrggbb');
+  }
+  if (patch.colorSpace !== undefined
+    && patch.colorSpace !== 'rec709' && patch.colorSpace !== 'srgb') {
+    errors.push('مساحة اللون يجب أن تكون Rec.709 أو sRGB');
   }
   return errors;
 }
@@ -349,6 +355,7 @@ export function applyProjectSettings(
     if (patch.backgroundColor !== undefined) {
       target.backgroundColor = patch.backgroundColor.toLowerCase();
     }
+    if (patch.colorSpace !== undefined) target.colorSpace = patch.colorSpace;
     if (fpsChanged) {
       // Containers elsewhere first (they read the old inner timing),
       // then the sequence itself.

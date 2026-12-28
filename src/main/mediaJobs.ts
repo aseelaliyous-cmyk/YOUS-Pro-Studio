@@ -77,6 +77,10 @@ export interface ExportJobSettings {
   encoderPreset?: string;
   /** 6.0: hardware encoder resolved+probed in main only (e.g. h264_nvenc). */
   hwEncoder?: string;
+  /** 6.1 declared sequence colour space; absent = 'rec709'. Export tags
+   *  the stream accordingly (BT.709 primaries/matrix; sRGB transfer for
+   *  'srgb'). No colour-space conversion is performed (documented). */
+  colorSpace?: 'rec709' | 'srgb';
 }
 
 export interface ExportSummary {
@@ -136,6 +140,7 @@ const SETTINGS_KEYS = new Set([
   'format', 'width', 'height', 'fps', 'frameCount', 'includeAudio',
   'qualityMode', 'crf', 'videoBitrateKbps', 'audio', 'masterAudio', 'ducking',
   'videoCodec', 'audioCodec', 'audioBitrateKbps', 'sampleRate', 'frameRateMode', 'encoderPreset', 'hwEncoder',
+  'colorSpace',
 ]);
 const AUDIO_KEYS = new Set([
   'assetId', 'path', 'startSec', 'durationSec', 'sourceInSec', 'speed', 'gainDb', 'pan', 'trackId', 'trackAudio', 'audioFx', 'reverse',
@@ -273,6 +278,10 @@ export function validateExportSettings(s: unknown): ExportJobSettings {
     && !['ultrafast','superfast','veryfast','faster','fast','medium','slow','slower'].includes(encoderPreset)) {
     throw new Error('preset ترميز غير مدعوم');
   }
+  const colorSpace = (s.colorSpace ?? 'rec709') as 'rec709' | 'srgb';
+  if (colorSpace !== 'rec709' && colorSpace !== 'srgb') {
+    throw new Error('مساحة لون التصدير يجب أن تكون rec709 أو srgb');
+  }
   const hwEncoder = s.hwEncoder === undefined ? undefined : String(s.hwEncoder);
   if (hwEncoder !== undefined
     && !/^(h264|hevc|av1)_(nvenc|qsv|amf|vaapi|videotoolbox)$/.test(hwEncoder)) {
@@ -287,6 +296,7 @@ export function validateExportSettings(s: unknown): ExportJobSettings {
     videoCodec, audioCodec, audioBitrateKbps, sampleRate, frameRateMode,
     ...(encoderPreset ? { encoderPreset } : {}),
     ...(hwEncoder ? { hwEncoder } : {}),
+    colorSpace,
   };
 }
 
@@ -368,11 +378,22 @@ export function buildExportArgs(settings: ExportJobSettings, tempPath: string): 
 
   const vcodec = s.videoCodec ?? defaultVideoCodec53(s.format);
   const preset = s.encoderPreset ?? 'veryfast';
+  // 6.1 colour conversion + tagging: frames arrive as full-range RGB;
+  // convert to limited-range YUV with the BT.709 matrix and stamp
+  // primaries/transfer/matrix/range on the frames so every encoder
+  // (x264/x265/VP9/AV1/hw) writes the VUI tags — generic -color_* output
+  // options alone do not reach x264/VP9 VUI (verified with ffprobe).
+  // Transfer is BT.709, or sRGB when the sequence declares sRGB; pixel
+  // values are NOT converted between transfer functions (documented).
+  const transfer61 = s.colorSpace === 'srgb' ? 'iec61966-2-1' : 'bt709';
+  const colorScale61 = 'scale=in_range=full:out_range=limited'
+    + `:out_color_matrix=bt709:out_primaries=bt709:out_transfer=${transfer61}`;
+  if (!s.hwEncoder?.endsWith('_vaapi')) args.push('-vf', colorScale61);
   if (s.hwEncoder) {
     // 6.0 hardware encode (probed in main before the job starts; a failed
     // probe never reaches here, so no silent software substitution).
     if (s.hwEncoder.endsWith('_vaapi')) {
-      args.push('-vf', 'format=nv12,hwupload');
+      args.push('-vf', `${colorScale61},format=nv12,hwupload`);
     }
     args.push('-c:v', s.hwEncoder);
     if (s.hwEncoder.endsWith('_nvenc')) {
@@ -414,6 +435,9 @@ export function buildExportArgs(settings: ExportJobSettings, tempPath: string): 
     else args.push('-b:v', `${Math.round(s.videoBitrateKbps)}k`);
     args.push('-deadline', 'good', '-cpu-used', '4');
   }
+  args.push('-color_primaries', 'bt709',
+    '-color_trc', transfer61,
+    '-colorspace', 'bt709', '-color_range', 'tv');
   if (s.includeAudio) args.push(...audioArgs53());
   if (s.format === 'mp4' || s.format === 'mov') args.push('-movflags', '+faststart');
   args.push(tempPath);

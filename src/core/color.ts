@@ -21,17 +21,34 @@
  *                   c = pow(max(c * gain + lift, 0), 1 / gamma)
  *                   (lift 0, gamma 1, gain 1 = neutral; gamma > 1 brightens
  *                   midtones; gamma is clamped to >= 0.01)
+ *  5b. global wheel (6.1, optional `globalWheel`, absent = {0,0,0}):
+ *                   c += globalWheel per channel (additive colour offset,
+ *                   each channel -0.5..0.5).
  *   6. hue rotation (degrees, SVG feColorMatrix hueRotate matrix with
  *      luminance weights 0.213/0.715/0.072), then saturation
  *      c = luma + (c - luma) * saturation (Rec.709 luma, 1 = neutral),
  *      then vibrance c = luma + (c - luma) * (1 + vibrance * (1 - s))
  *      where s = max(c) - min(c) clamped to 0..1 measured after saturation
  *      (vibrance -1..1; already-saturated colors are affected least).
+ *  6b. HSL secondary (6.1, optional `hsl`, absent = neutral): per-hue-range
+ *      hue/saturation/luminance shifts over 8 ranges (red 0°, orange 30°,
+ *      yellow 60°, green 120°, cyan 180°, blue 240°, purple 270°,
+ *      magenta 300°). Input clamps to 0..1 for the HSL conversion only when
+ *      a range is non-neutral. A range's weight is a smoothstep falloff of
+ *      hue distance: support radius = 22.5 + feather*45 degrees (feather
+ *      0..1, absent = 0.5, so 45° by default), scaled by clamp01(s*2) so
+ *      neutrals are untouched. Shifts accumulate weighted across ranges;
+ *      saturation/luminance move proportionally toward the bound
+ *      (s += d*(d>0 ? 1-s : s)), hue adds in degrees. See
+ *      `applyHslSecondary` / `hslRangeWeight`.
  *   7. curves: per-channel curves first (red/green/blue), then the master
  *      curve on all three channels. Curve input/output clamp to 0..1.
  *   8. LUT: `lut` if present, else `lutPreset` resolved from
- *      `generatedLutPresets()` (unknown preset ids are ignored), sampled
- *      and mixed by `lut.intensity` clamped to 0..1.
+ *      `generatedLutPresets()` (unknown preset ids are ignored here and
+ *      surfaced by `lutPresetWarning` for the UI), sampled and mixed by
+ *      `lut.intensity` clamped to 0..1. `lut.enabled === false` (or
+ *      `lutEnabled === false` for a preset) skips the stage; absent =
+ *      enabled, so older projects are unchanged.
  *   9. vignette (only when `uv` is supplied): dist = length(uv - 0.5) /
  *      sqrt(0.5) (0 at center, 1 at corners);
  *      t = smoothstep(midpoint, midpoint + max(feather, 1e-4), dist);
@@ -58,7 +75,40 @@ export interface GradeCurves {
 }
 export interface LutData {
   name: string; dimension: 1 | 3; size: number; data: number[]; intensity: number;
+  /** 6.1: independent on/off; absent = enabled (older projects). */
+  enabled?: boolean;
+  /** 6.1: original .cube size when import downsampled storage (65 -> 33),
+   *  so the UI can announce it; absent = stored at source size. */
+  sourceSize?: number;
 }
+
+/** 6.1 HSL secondary hue ranges (centres in degrees, see module header). */
+export type HslRangeId =
+  | 'red' | 'orange' | 'yellow' | 'green' | 'cyan' | 'blue' | 'purple' | 'magenta';
+export interface HslRangeAdjust {
+  /** Hue shift in degrees, -180..180. */
+  hue: number;
+  /** Saturation shift, -1..1 (proportional toward the bound). */
+  saturation: number;
+  /** Luminance shift, -1..1 (proportional toward the bound). */
+  luminance: number;
+  /** Falloff width 0..1 (support radius 22.5..67.5°); absent = 0.5. */
+  feather?: number;
+}
+/** Per-range adjustments; absent range / absent field = neutral. */
+export type HslSecondary = Partial<Record<HslRangeId, HslRangeAdjust>>;
+
+export const HSL_RANGES: readonly { id: HslRangeId; centerDeg: number }[] = [
+  { id: 'red', centerDeg: 0 },
+  { id: 'orange', centerDeg: 30 },
+  { id: 'yellow', centerDeg: 60 },
+  { id: 'green', centerDeg: 120 },
+  { id: 'cyan', centerDeg: 180 },
+  { id: 'blue', centerDeg: 240 },
+  { id: 'purple', centerDeg: 270 },
+  { id: 'magenta', centerDeg: 300 },
+];
+export const HSL_RANGE_IDS: readonly HslRangeId[] = HSL_RANGES.map((r) => r.id);
 export interface ChromaKey {
   enabled: boolean; keyColor: string; similarity: number; smoothness: number; spill: number;
 }
@@ -70,12 +120,20 @@ export interface ColorGrade {
    *  Optional so projects saved before them load unchanged. */
   highlights?: number; shadows?: number; whites?: number; blacks?: number;
   lift: RgbTriplet; gamma: RgbTriplet; gain: RgbTriplet;
+  /** 6.1 global wheel: additive per-channel offset -0.5..0.5;
+   *  absent/{0,0,0} = neutral (older projects load unchanged). */
+  globalWheel?: RgbTriplet;
+  /** 6.1 HSL secondary per hue range; absent = neutral. */
+  hsl?: HslSecondary;
   curves: GradeCurves;
   vignette: { amount: number; midpoint: number; feather: number };
   lut?: LutData;
   lutPreset?: string;
   /** Intensity override for lutPreset (explicit lut carries its own). */
   lutIntensity?: number;
+  /** 6.1 on/off for a preset LUT (explicit lut uses lut.enabled);
+   *  absent = enabled. */
+  lutEnabled?: boolean;
   chroma: ChromaKey;
 }
 
@@ -89,10 +147,20 @@ export interface ScopeData {
 
 /** .cube parser limits (also useful for schema validation). */
 export const LUT_1D_MAX_SIZE = 256;
+/** Largest 3D size stored in a project (validate.ts mirrors this). */
 export const LUT_3D_MAX_SIZE = 64;
+/**
+ * 6.1 decision: import accepts up to 65³ (a common export size that the
+ * old 64 cap rejected), but storage is downsampled to 33³ at import —
+ * a stored 65³ would add ~274k triplets to the project file and to every
+ * undo snapshot. Sizes <= 64 keep their previous stored size. The
+ * downsample is recorded in `LutData.sourceSize` and announced in the UI.
+ */
+export const LUT_3D_IMPORT_MAX_SIZE = 65;
+export const LUT_3D_DOWNSAMPLE_SIZE = 33;
 const CUBE_MAX_LINES = 400_000;
 const CUBE_MAX_CHARS = 64 * 1024 * 1024;
-const CUBE_MAX_DATA = LUT_3D_MAX_SIZE ** 3 * 3;
+const CUBE_MAX_DATA = LUT_3D_IMPORT_MAX_SIZE ** 3 * 3;
 
 const EPS = 1e-9;
 
@@ -112,6 +180,117 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 function luma709(r: number, g: number, b: number): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/* ------------------------------------------------------- HSL secondary */
+
+/** True when no range shifts anything (feather alone is neutral). */
+export function hslSecondaryIsNeutral(hsl: HslSecondary | undefined): boolean {
+  if (!hsl) return true;
+  for (const id of HSL_RANGE_IDS) {
+    const a = hsl[id];
+    if (!a) continue;
+    if (Math.abs(finite(a.hue, 0)) > EPS
+      || Math.abs(finite(a.saturation, 0)) > EPS
+      || Math.abs(finite(a.luminance, 0)) > EPS) return false;
+  }
+  return true;
+}
+
+/** Standard HSL: hue degrees 0..360, saturation/lightness 0..1.
+ *  Input channels clamp to 0..1. Gray returns hue 0, saturation 0. */
+export function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const cr = clamp01(finite(r, 0));
+  const cg = clamp01(finite(g, 0));
+  const cb = clamp01(finite(b, 0));
+  const max = Math.max(cr, cg, cb);
+  const min = Math.min(cr, cg, cb);
+  const l = (max + min) / 2;
+  const d = max - min;
+  if (d <= EPS) return [0, 0, l];
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number;
+  if (max === cr) h = ((cg - cb) / d) % 6;
+  else if (max === cg) h = (cb - cr) / d + 2;
+  else h = (cr - cg) / d + 4;
+  h *= 60;
+  if (h < 0) h += 360;
+  return [h, clamp01(s), l];
+}
+
+/** Inverse of rgbToHsl; hue wraps, s/l clamp to 0..1. */
+export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hue = ((finite(h, 0) % 360) + 360) % 360;
+  const sat = clamp01(finite(s, 0));
+  const lig = clamp01(finite(l, 0));
+  const c = (1 - Math.abs(2 * lig - 1)) * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = lig - c / 2;
+  let rgb: [number, number, number];
+  if (hue < 60) rgb = [c, x, 0];
+  else if (hue < 120) rgb = [x, c, 0];
+  else if (hue < 180) rgb = [0, c, x];
+  else if (hue < 240) rgb = [0, x, c];
+  else if (hue < 300) rgb = [x, 0, c];
+  else rgb = [c, 0, x];
+  return [rgb[0] + m, rgb[1] + m, rgb[2] + m];
+}
+
+/**
+ * Weight (0..1) of one hue range for a pixel hue/saturation: smoothstep
+ * falloff over the support radius 22.5 + feather*45 degrees (feather
+ * absent = 0.5), scaled by clamp01(saturation*2) so neutrals and near-
+ * neutrals are (almost) untouched. Mirrored in the WebGL2 shader.
+ */
+export function hslRangeWeight(
+  rangeId: HslRangeId, hueDeg: number, saturation: number, feather?: number,
+): number {
+  const center = HSL_RANGES.find((r) => r.id === rangeId)?.centerDeg ?? 0;
+  const rawDist = Math.abs((((finite(hueDeg, 0) - center) % 360) + 540) % 360 - 180);
+  const radius = 22.5 + clamp01(finite(feather ?? 0.5, 0.5)) * 45;
+  const t = clamp01(1 - rawDist / radius);
+  const falloff = t * t * (3 - 2 * t);
+  return falloff * clamp01(finite(saturation, 0) * 2);
+}
+
+/** Mask weight of a normalized RGB pixel for one range (UI mask preview). */
+export function hslMaskWeight(
+  r: number, g: number, b: number, rangeId: HslRangeId, feather?: number,
+): number {
+  const [h, s] = rgbToHsl(r, g, b);
+  return hslRangeWeight(rangeId, h, s, feather);
+}
+
+/**
+ * Apply HSL secondary shifts to normalized RGB. Neutral/absent input
+ * returns the channels unchanged (no clamping); otherwise the pixel
+ * clamps to 0..1 for the HSL round-trip. Weighted shifts accumulate
+ * across overlapping ranges; saturation/luminance move proportionally
+ * toward their bound so they never overshoot 0..1.
+ */
+export function applyHslSecondary(
+  r: number, g: number, b: number, hsl: HslSecondary | undefined,
+): [number, number, number] {
+  if (hslSecondaryIsNeutral(hsl)) return [r, g, b];
+  const [h, s, l] = rgbToHsl(r, g, b);
+  let dHue = 0;
+  let dSat = 0;
+  let dLum = 0;
+  for (const { id } of HSL_RANGES) {
+    const a = hsl![id];
+    if (!a) continue;
+    const w = hslRangeWeight(id, h, s, a.feather);
+    if (w <= 0) continue;
+    dHue += w * clamp(finite(a.hue, 0), -180, 180);
+    dSat += w * clamp(finite(a.saturation, 0), -1, 1);
+    dLum += w * clamp(finite(a.luminance, 0), -1, 1);
+  }
+  if (dHue === 0 && dSat === 0 && dLum === 0) {
+    return [clamp01(r), clamp01(g), clamp01(b)];
+  }
+  const nextS = clamp01(s + dSat * (dSat > 0 ? 1 - s : s));
+  const nextL = clamp01(l + dLum * (dLum > 0 ? 1 - l : l));
+  return hslToRgb(h + dHue, nextS, nextL);
 }
 
 function identityCurve(): CurvePoint[] {
@@ -174,12 +353,15 @@ function isIdentityGradeCore(g: ColorGrade): boolean {
   const hue = ((g.hue % 360) + 360) % 360;
   if (hue > EPS && 360 - hue > EPS) return false;
   if (!tripletIs(g.lift, 0) || !tripletIs(g.gamma, 1) || !tripletIs(g.gain, 1)) return false;
+  if (g.globalWheel && !tripletIs(g.globalWheel, 0)) return false;
+  if (!hslSecondaryIsNeutral(g.hsl)) return false;
   const c = g.curves;
   if (!curveIsIdentity(c.master) || !curveIsIdentity(c.red)
     || !curveIsIdentity(c.green) || !curveIsIdentity(c.blue)) return false;
   if (Math.abs(g.vignette.amount) > EPS) return false;
-  if (g.lut && g.lut.intensity > EPS) return false;
-  if (g.lutPreset !== undefined && g.lutPreset !== '' && (g.lutIntensity ?? 1) > EPS) return false;
+  if (g.lut && g.lut.enabled !== false && g.lut.intensity > EPS) return false;
+  if (g.lutPreset !== undefined && g.lutPreset !== '' && g.lutEnabled !== false
+    && (g.lutIntensity ?? 1) > EPS) return false;
   return true;
 }
 
@@ -272,6 +454,10 @@ function parseCubeNumber(token: string, lineNo: number): number {
  * grid (same size), because `LutData` always covers the 0..1 domain; this
  * is exact at grid nodes only in the default-domain case.
  *
+ * 6.1: a 65³ file is accepted and downsampled to 33³ for storage
+ * (`sourceSize` records 65; see LUT_3D_IMPORT_MAX_SIZE). Sizes up to 64
+ * are stored as-is, exactly as before.
+ *
  * The returned name is `name` when non-empty, else the TITLE, else 'LUT'.
  * Intensity defaults to 1.
  */
@@ -322,7 +508,7 @@ export function parseCube(text: string, name: string): LutData {
           }
           dimension = keyword === 'LUT_1D_SIZE' ? 1 : 3;
           size = Number(rest);
-          const max = dimension === 1 ? LUT_1D_MAX_SIZE : LUT_3D_MAX_SIZE;
+          const max = dimension === 1 ? LUT_1D_MAX_SIZE : LUT_3D_IMPORT_MAX_SIZE;
           if (size < 2 || size > max) {
             throw new Error(`ملف LUT غير صالح: الحجم ${size} خارج النطاق 2..${max} (size out of range)`);
           }
@@ -403,7 +589,32 @@ export function parseCube(text: string, name: string): LutData {
   if (!isDefaultDomain) {
     lut.data = bakeDomain(lut, min, max);
   }
+  if (dimension === 3 && size > LUT_3D_MAX_SIZE) {
+    // 6.1: 65³ accepted, stored as 33³ (documented decision above).
+    const small = downsampleLut3d(lut, LUT_3D_DOWNSAMPLE_SIZE);
+    small.sourceSize = size;
+    return small;
+  }
   return lut;
+}
+
+/** Resample a 3D LUT onto a smaller grid (tetrahedral, same sampler). */
+export function downsampleLut3d(lut: LutData, targetSize: number): LutData {
+  if (lut.dimension !== 3) throw new Error('downsampleLut3d: LUT ثلاثي الأبعاد فقط (3D only)');
+  const size = Math.max(2, Math.round(targetSize));
+  const data: number[] = new Array<number>(size ** 3 * 3);
+  let o = 0;
+  for (let b = 0; b < size; b++) {
+    for (let g = 0; g < size; g++) {
+      for (let r = 0; r < size; r++) {
+        const sampled = sampleLutRaw(lut, [r / (size - 1), g / (size - 1), b / (size - 1)]);
+        data[o++] = sampled[0];
+        data[o++] = sampled[1];
+        data[o++] = sampled[2];
+      }
+    }
+  }
+  return { name: lut.name, dimension: 3, size, data, intensity: lut.intensity };
 }
 
 /** Resample a LUT whose grid covers [min, max] onto the 0..1 domain. */
@@ -613,6 +824,18 @@ export function findLutPreset(id: string): LutData | undefined {
   return found ? { ...found.lut, data: [...found.lut.data] } : undefined;
 }
 
+/**
+ * 6.1: explicit warning for an unknown lutPreset id (previously ignored
+ * silently in the pixel pipeline). Returns null when there is nothing to
+ * warn about: no preset, an explicit lut wins, the preset is disabled,
+ * or the id is known. The UI shows this instead of pretending it applied.
+ */
+export function lutPresetWarning(grade: ColorGrade): string | null {
+  if (grade.lut || !grade.lutPreset || grade.lutEnabled === false) return null;
+  if (buildPresets().some((p) => p.id === grade.lutPreset)) return null;
+  return `LUT جاهز غير معروف «${grade.lutPreset}» — لن يُطبَّق (unknown LUT preset)`;
+}
+
 /* ------------------------------------------------------------ grade pixel */
 
 /**
@@ -682,6 +905,13 @@ export function applyGradePixel(
   g = wheel(g, lift.g, gamma.g, gain.g);
   b = wheel(b, lift.b, gamma.b, gain.b);
 
+  // 5b. Global wheel (6.1): additive colour offset, absent = neutral.
+  if (grade.globalWheel) {
+    r += clamp(finite(grade.globalWheel.r, 0), -0.5, 0.5);
+    g += clamp(finite(grade.globalWheel.g, 0), -0.5, 0.5);
+    b += clamp(finite(grade.globalWheel.b, 0), -0.5, 0.5);
+  }
+
   // 6. Hue rotation, saturation, vibrance.
   const hueDeg = finite(grade.hue, 0);
   if (Math.abs(hueDeg % 360) > EPS) {
@@ -709,6 +939,9 @@ export function applyGradePixel(
     [r, g, b] = saturate(r, g, b, 1 + vibrance * (1 - current));
   }
 
+  // 6b. HSL secondary (6.1), absent/neutral = untouched.
+  [r, g, b] = applyHslSecondary(r, g, b, grade.hsl);
+
   // 7. Curves: per-channel first, then master.
   r = evaluateCurve(grade.curves.red, r);
   g = evaluateCurve(grade.curves.green, g);
@@ -717,9 +950,12 @@ export function applyGradePixel(
   g = evaluateCurve(grade.curves.master, g);
   b = evaluateCurve(grade.curves.master, b);
 
-  // 8. LUT (explicit lut wins over preset; unknown preset ids are ignored).
-  const lut = grade.lut
-    ?? (grade.lutPreset ? buildPresets().find((p) => p.id === grade.lutPreset)?.lut : undefined);
+  // 8. LUT (explicit lut wins over preset; unknown preset ids are ignored
+  // here and warned about via lutPresetWarning; disabled LUT is skipped).
+  const lut = (grade.lut && grade.lut.enabled !== false ? grade.lut : undefined)
+    ?? (!grade.lut && grade.lutEnabled !== false && grade.lutPreset
+      ? buildPresets().find((p) => p.id === grade.lutPreset)?.lut
+      : undefined);
   if (lut) {
     const intensity = clamp01(finite(grade.lut ? lut.intensity : (grade.lutIntensity ?? lut.intensity), 1));
     if (intensity > 0) {

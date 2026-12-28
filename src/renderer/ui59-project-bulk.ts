@@ -240,8 +240,26 @@ export function openProjectSettings59(host: ProjectBulkHost59): void {
   bgWrap.append(bgLabel, bg);
   grid.append(bgWrap);
 
+  // 6.1 declared colour space (declaration + BT.709 export tags only;
+  // no conversion between spaces — the note says so plainly).
+  const csWrap = el('div', 'field');
+  const csLabel = el('label', undefined, t('projectSettings.colorSpace'));
+  csLabel.htmlFor = 'ps59-color-space';
+  const colorSpace = el('select');
+  colorSpace.id = 'ps59-color-space';
+  colorSpace.setAttribute('aria-label', t('projectSettings.colorSpace'));
+  for (const [value, label] of [['rec709', 'Rec.709'], ['srgb', 'sRGB']] as const) {
+    const opt = el('option', undefined, label);
+    opt.value = value;
+    colorSpace.append(opt);
+  }
+  colorSpace.value = seq.colorSpace ?? 'rec709';
+  csWrap.append(csLabel, colorSpace);
+  grid.append(csWrap);
+
   dialog.append(grid);
   dialog.append(el('p', 'hint', t('projectSettings.fpsNote')));
+  dialog.append(el('p', 'hint', t('projectSettings.colorSpaceNote')));
   const error = el('p', 'ps59-error');
   error.id = 'ps59-error';
   error.setAttribute('role', 'alert');
@@ -260,6 +278,7 @@ export function openProjectSettings59(host: ProjectBulkHost59): void {
         fps: { num: num!, den: den! },
         sampleRate: Number(srSelect.value),
         backgroundColor: bg.value,
+        colorSpace: colorSpace.value as 'rec709' | 'srgb',
       };
       const errors = validateProjectSettingsPatch(
         patch, activeSequence(host.state()));

@@ -10,7 +10,10 @@ import {
   type TrackingAnalysis, type TrackingPointData, type Transform,
 } from './model.js';
 import { evaluatePositionTrack, evaluateTrack } from './keyframes.js';
-import { normalizeClipEffects, type ClipEffects } from './fx51.js';
+import {
+  defaultDirectionalBlur61, defaultDistortion61, defaultLens61,
+  defaultNoise61, normalizeClipEffects, type ClipEffects,
+} from './fx51.js';
 
 const clamp = (v: number, lo: number, hi: number): number =>
   Math.min(hi, Math.max(lo, v));
@@ -113,7 +116,7 @@ export function evaluateClipAnimated(clip: Clip, localFrame: number): AnimatedCl
     fadeFactor: fadeFactorAt(clip, localFrame),
     depth: clamp(scalar('depth', clip.depth ?? 0), 0, 1),
   };
-  if (clip.effects || ['fxBlur','fxSharpen','fxGlow','fxGrain','fxChromatic','fxPixelate'].some((k) => (kf[k as keyof typeof kf]?.length ?? 0) > 0)) {
+  if (clip.effects || ['fxBlur','fxSharpen','fxGlow','fxGrain','fxChromatic','fxPixelate','fxDirectionalBlur','fxDirectionalAngle','fxLens','fxNoise','fxDistortion','fxGlowRadius'].some((k) => (kf[k as keyof typeof kf]?.length ?? 0) > 0)) {
     const fx = normalizeClipEffects(clip.effects ?? null);
     if (kf.fxBlur?.length) { fx.blur.enabled = true; fx.blur.radiusPx = clamp(scalar('fxBlur', fx.blur.radiusPx), 0, 64); }
     if (kf.fxSharpen?.length) { fx.sharpen.enabled = true; fx.sharpen.amount = clamp(scalar('fxSharpen', fx.sharpen.amount), 0, 2); }
@@ -121,6 +124,30 @@ export function evaluateClipAnimated(clip: Clip, localFrame: number): AnimatedCl
     if (kf.fxGrain?.length) { fx.grain.enabled = true; fx.grain.amount = clamp(scalar('fxGrain', fx.grain.amount), 0, 1); }
     if (kf.fxChromatic?.length) { fx.chromatic.enabled = true; fx.chromatic.shiftPx = clamp(scalar('fxChromatic', fx.chromatic.shiftPx), 0, 32); }
     if (kf.fxPixelate?.length) { fx.pixelate.enabled = true; fx.pixelate.blockSizePx = clamp(scalar('fxPixelate', fx.pixelate.blockSizePx), 1, 128); }
+    if (kf.fxGlowRadius?.length) { fx.glow.enabled = true; fx.glow.radiusPx = clamp(scalar('fxGlowRadius', fx.glow.radiusPx), 1, 64); }
+    if (kf.fxDirectionalBlur?.length || kf.fxDirectionalAngle?.length) {
+      fx.directionalBlur = fx.directionalBlur ?? defaultDirectionalBlur61();
+      fx.directionalBlur.enabled = true;
+      fx.directionalBlur.distancePx = clamp(
+        scalar('fxDirectionalBlur', fx.directionalBlur.distancePx), 0, 64);
+      fx.directionalBlur.angleDeg = scalar(
+        'fxDirectionalAngle', fx.directionalBlur.angleDeg, true);
+    }
+    if (kf.fxLens?.length) {
+      fx.lens = fx.lens ?? defaultLens61();
+      fx.lens.enabled = true;
+      fx.lens.strength = clamp(scalar('fxLens', fx.lens.strength), -1, 1);
+    }
+    if (kf.fxNoise?.length) {
+      fx.noise = fx.noise ?? defaultNoise61();
+      fx.noise.enabled = true;
+      fx.noise.amount = clamp(scalar('fxNoise', fx.noise.amount), 0, 1);
+    }
+    if (kf.fxDistortion?.length) {
+      fx.distortion = fx.distortion ?? defaultDistortion61();
+      fx.distortion.enabled = true;
+      fx.distortion.amount = clamp(scalar('fxDistortion', fx.distortion.amount), -180, 180);
+    }
     out.effects = fx;
   }
   const hasMaskKeyframes = (['maskX', 'maskY', 'maskW', 'maskH', 'maskFeather'] as const)
@@ -193,6 +220,12 @@ export function staticPropValue(clip: Clip, prop: string): number | number[] {
     case 'fxGrain': return clip.effects?.grain.amount ?? 0.12;
     case 'fxChromatic': return clip.effects?.chromatic.shiftPx ?? 3;
     case 'fxPixelate': return clip.effects?.pixelate.blockSizePx ?? 8;
+    case 'fxGlowRadius': return clip.effects?.glow.radiusPx ?? 14;
+    case 'fxDirectionalBlur': return clip.effects?.directionalBlur?.distancePx ?? 12;
+    case 'fxDirectionalAngle': return clip.effects?.directionalBlur?.angleDeg ?? 0;
+    case 'fxLens': return clip.effects?.lens?.strength ?? 0.35;
+    case 'fxNoise': return clip.effects?.noise?.amount ?? 0.25;
+    case 'fxDistortion': return clip.effects?.distortion?.amount ?? 8;
     case 'depth': return clip.depth ?? 0;
     default: return 0;
   }

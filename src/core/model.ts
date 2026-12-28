@@ -19,6 +19,9 @@ import type {
   Transition52Id, TransitionParams52,
 } from './content52.js';
 import type { BlurBrushMask52, VectorShape52 } from './gaps52.js';
+import type { MotionBlurSettings61 } from './motion61.js';
+
+export type { MotionBlurSettings61 } from './motion61.js';
 
 export type { Keyframe, KeyframeTrack, EasingType, BezierHandles, SpatialHandles } from './keyframes.js';
 export type { CaptionCue } from './captions.js';
@@ -35,7 +38,10 @@ export type {
 } from './content52.js';
 export type { BlurBrushMask52, VectorShape52 } from './gaps52.js';
 
-export type { ColorGrade, ChromaKey, CurvePoint, GradeCurves, LutData, RgbTriplet } from './color.js';
+export type {
+  ColorGrade, ChromaKey, CurvePoint, GradeCurves, HslRangeAdjust, HslRangeId,
+  HslSecondary, LutData, RgbTriplet,
+} from './color.js';
 export type {
   CompressorSettings, DuckingSettings, EqBand, MasterAudio, TrackAudio, TrackRole,
 } from './audio.js';
@@ -45,7 +51,7 @@ export { defaultDucking, defaultMasterAudio, defaultTrackAudio } from './audio.j
 export const SCHEMA_VERSION = 8;
 
 /** Application release version. package.json and native/CMakeLists.txt mirror this value. */
-export const APP_VERSION = '6.0.1';
+export const APP_VERSION = '6.1.0';
 
 export interface Rational { num: number; den: number; }
 export type TrackKind = 'video' | 'audio' | 'adjustment' | 'caption';
@@ -70,13 +76,17 @@ export type AnimatableProp =
   | 'exposure' | 'brightness' | 'contrast' | 'saturation'
   | 'audioGainDb' | 'audioPan'
   | 'maskX' | 'maskY' | 'maskW' | 'maskH' | 'maskFeather'
-  | 'fxBlur' | 'fxSharpen' | 'fxGlow' | 'fxGrain' | 'fxChromatic' | 'fxPixelate' | 'depth';
+  | 'fxBlur' | 'fxSharpen' | 'fxGlow' | 'fxGrain' | 'fxChromatic' | 'fxPixelate' | 'depth'
+  | 'fxDirectionalBlur' | 'fxDirectionalAngle' | 'fxLens' | 'fxNoise'
+  | 'fxDistortion' | 'fxGlowRadius';
 export const ANIMATABLE_PROPS: readonly AnimatableProp[] = [
   'position', 'scale', 'scaleX', 'scaleY', 'rotation', 'opacity', 'anchorX', 'anchorY',
   'fontSize', 'shapeWidth', 'shapeHeight', 'fillColor',
   'exposure', 'brightness', 'contrast', 'saturation', 'audioGainDb', 'audioPan',
   'maskX', 'maskY', 'maskW', 'maskH', 'maskFeather',
   'fxBlur', 'fxSharpen', 'fxGlow', 'fxGrain', 'fxChromatic', 'fxPixelate', 'depth',
+  'fxDirectionalBlur', 'fxDirectionalAngle', 'fxLens', 'fxNoise',
+  'fxDistortion', 'fxGlowRadius',
 ];
 export type ClipKeyframes = Partial<Record<AnimatableProp, KeyframeTrack>>;
 
@@ -349,6 +359,10 @@ export interface Clip {
    *  Optional: absent = no layer style, so schema-8 projects from
    *  before 5.9 load unchanged (no schema bump needed). */
   layerStyle?: LayerStyle59;
+  /** 6.1 temporal motion blur (shutter angle + sub-frame samples).
+   *  Optional: absent = off, so older projects load and render
+   *  unchanged with zero extra cost. */
+  motionBlur?: MotionBlurSettings61;
 }
 
 export interface Track {
@@ -379,6 +393,11 @@ export interface Sequence {
    *  behind every layer in preview and export. Absent = black (the
    *  pre-5.9 behaviour), so old projects need no migration. */
   backgroundColor?: string;
+  /** 6.1 declared colour space of the sequence. Absent = 'rec709' (the
+   *  historical pipeline: Rec.709 luma, BT.709 export tags). This is a
+   *  declaration + export tagging only — no conversion between spaces is
+   *  performed anywhere in the pipeline (documented limit). */
+  colorSpace?: 'rec709' | 'srgb';
   tracks: Track[];
   markers: Marker[];
   /** Phase-4 master bus + music ducking. */
