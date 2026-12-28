@@ -2305,3 +2305,159 @@ body.insp61-scrubbing, body.insp61-scrubbing * { cursor: ew-resize !important; }
   #transport { padding-bottom: 4px; }
   .panel-head { padding-block: 5px; }
 }
+
+/* ---- 6.2 library compact chrome (user screenshot fix) ----
+   The open-section header used to stack three tall rows (panel head
+   wrapping to two lines + back bar + big search) and the proxy foot
+   wrapped to three lines, leaving the item list a sliver (measured
+   16px tall at 1280x720, 147px at 1440x900). Now: ONE compact head
+   row (back + section title + grid/list + import + collapse as small
+   icon buttons, labels kept in title/aria-label), one compact search
+   row, a one-line hint (full text in its tooltip), and a one-line
+   proxy strip (short label + info icon + clear icon). Every control
+   and function is unchanged; the saved height goes to #library-list,
+   which stays the only scroll area (flex:1 + min-height:0 above). */
+#library-panel .lib-head62 {
+  flex-wrap: nowrap; gap: 4px; padding: 5px 6px; min-height: 0;
+}
+#library-panel .lib-head62 h2 {
+  font-size: 15px; margin: 0; margin-inline-end: auto;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* Section open: the section title replaces the generic heading. */
+#library-panel.lib-open59 .lib-head62 h2 { display: none; }
+#library-panel #library-back59 {
+  flex: 1 1 auto; min-width: 0; gap: 6px; padding: 0;
+}
+#library-panel #btn-library-back59 {
+  min-height: 30px; height: 30px; padding: 2px 9px; flex: none;
+  font-size: 13px; gap: 3px;
+}
+#library-panel #library-section-title59 {
+  font-size: 15px; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#library-panel .lib-head62 #library-view-toggle { gap: 3px; flex: none; }
+/* Icon-only head actions: text stays in the DOM for translation and
+   accessible names come from aria-label/title. */
+#library-panel .lib-head62 #btn-lib-grid,
+#library-panel .lib-head62 #btn-lib-list,
+#library-panel .lib-head62 #btn-import-2,
+#library-panel .lib-head62 #btn-library-collapse56 {
+  width: 30px; min-width: 30px; height: 30px; min-height: 30px;
+  padding: 0; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+#library-panel .lib-head62 #btn-lib-grid .btn-label55,
+#library-panel .lib-head62 #btn-lib-list .btn-label55,
+#library-panel .lib-head62 #btn-import-2 .btn-label55 { display: none; }
+#library-panel .lib-head62 .icon55 {
+  width: 16px; height: 16px; min-width: 16px; min-height: 16px;
+}
+/* Compact search / category row. */
+#library-panel #library-tools { gap: 4px; padding: 5px 6px 3px; }
+#library-panel #library-search {
+  height: 30px; min-height: 30px; padding: 3px 11px; font-size: 13px;
+}
+#library-panel #library-category {
+  height: 30px; min-height: 30px; max-width: 42%;
+  padding: 2px 4px; font-size: 12.5px;
+}
+/* One-line hint; the full sentence is the tooltip (synced in main.ts). */
+#library-panel #library-hint {
+  margin: 0; padding: 1px 8px 3px; font-size: 11.5px; line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* Items get the rest; slightly tighter card rhythm. */
+#library-panel #library-list { padding: 6px; gap: 6px; }
+#library-panel #library-list.lib54-virtual { padding: 0; }
+/* In-list toolbars (media folder/sort, content browser) stay slim so
+   they do not re-eat the space the head/foot just gave back. */
+#library-panel .lib55-toolbar { gap: 4px; padding: 4px 6px; }
+#library-panel .lib55-toolbar select,
+#library-panel .lib55-toolbar button {
+  height: 28px; min-height: 28px; padding: 2px 6px; font-size: 12.5px;
+}
+#library-panel .ui55-browser-toolbar { padding: 4px 6px; gap: 4px; }
+#library-panel .ui55-browser-toolbar select,
+#library-panel .ui55-browser-toolbar button,
+#library-panel .ui55-browser-toolbar input {
+  min-height: 28px; padding-block: 2px; font-size: 12.5px;
+}
+/* One-line proxy strip: short label + info + clear icon. The full
+   wording stays in aria-label/title and in the hidden full span. */
+#library-panel .lib-foot62 {
+  flex-wrap: nowrap; gap: 6px; padding: 4px 8px; min-height: 0;
+}
+#library-panel .proxy-label62 {
+  gap: 6px; font-size: 12.5px; white-space: nowrap; flex: none;
+}
+#library-panel .proxy-full62 { display: none; }
+#library-panel .lib-foot62 #btn-clear-proxy {
+  width: 28px; min-width: 28px; height: 28px; min-height: 28px;
+  padding: 0; margin-inline-start: auto; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+#library-panel .lib-foot62 #btn-clear-proxy .icon55 {
+  width: 15px; height: 15px; min-width: 15px; min-height: 15px;
+}
+/* Touch: keep comfortable targets without returning to tall chrome. */
+@media (pointer: coarse) {
+  #library-panel .lib-head62 #btn-lib-grid,
+  #library-panel .lib-head62 #btn-lib-list,
+  #library-panel .lib-head62 #btn-import-2,
+  #library-panel .lib-head62 #btn-library-collapse56,
+  #library-panel #btn-library-back59 {
+    width: auto; min-width: 36px; height: 36px; min-height: 36px;
+  }
+  #library-panel #library-search,
+  #library-panel #library-category { height: 36px; min-height: 36px; }
+  #library-panel .lib-foot62 #btn-clear-proxy {
+    width: 34px; min-width: 34px; height: 34px; min-height: 34px;
+  }
+}
+
+/* 6.2 compact library, item visibility: list children must keep their
+   natural height and scroll — flex shrink was squashing preview cards
+   to ~60px with their names clipped away (the real reason the items
+   could not be seen), instead of overflowing the scroll area. */
+#library-panel #library-list > * { flex: none; }
+/* Preview cards: small preview beside name/description instead of a
+   full-width 16:9 block, so more named items fit the blue area. */
+#library-panel .lib51-card:has(> .lib51-preview),
+#library-panel .lib-card:has(> canvas) {
+  display: grid; grid-template-columns: 104px minmax(0, 1fr);
+  column-gap: 8px; row-gap: 2px; align-items: center; padding: 7px;
+}
+#library-panel .lib51-card:has(> .lib51-preview) > .lib51-preview,
+#library-panel .lib-card:has(> canvas) > canvas {
+  width: 104px; height: 58px; aspect-ratio: auto;
+  grid-row: 1 / span 2; margin: 0;
+}
+#library-panel .lib51-card:has(> .lib51-preview) > b,
+#library-panel .lib51-card:has(> .lib51-preview) > small,
+#library-panel .lib-card:has(> canvas) > b,
+#library-panel .lib-card:has(> canvas) > small {
+  min-width: 0; margin: 0; line-height: 1.35;
+}
+/* Back as a compact icon so the section title itself stays readable
+   in a narrow panel (full wording in aria-label/title). */
+#library-panel #btn-library-back59 {
+  width: 30px; min-width: 30px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+#library-panel #btn-library-back59 .btn-label55 { display: none; }
+/* Trial small-screen input min-height must not inflate the checkbox. */
+#library-panel .proxy-label62 input[type="checkbox"] {
+  width: 16px; height: 16px; min-height: 16px; flex: none;
+}
+@media (pointer: coarse) {
+  #library-panel #btn-library-back59 { width: 36px; min-width: 36px; }
+}
+/* Buttons default to nowrap; preview-card text must wrap in its column. */
+#library-panel .lib51-card:has(> .lib51-preview) > b,
+#library-panel .lib51-card:has(> .lib51-preview) > small,
+#library-panel .lib-card:has(> canvas) > b,
+#library-panel .lib-card:has(> canvas) > small {
+  white-space: normal; overflow-wrap: break-word;
+}

@@ -167,7 +167,14 @@ button { min-height: 32px; }
   html { overflow-x: hidden; }
   #topbar, #workspace-bar, #timeline-panel { max-width: 100vw; }
   #workspace { flex-direction: column; overflow-y: auto; }
-  #library-panel, #inspector-panel { flex: none; max-height: 46vh; }
+  /* 6.2: applyLayout sets an inline row flex (0 1 <width>px) + width on
+     the side panels; in this column layout that basis becomes a height
+     and shrink collapsed the library to 2px (items invisible). Pin a
+     real height and full width so the item list gets the space. */
+  #library-panel, #inspector-panel {
+    flex: none !important; width: auto !important;
+    height: 54vh; max-height: 54vh;
+  }
   #preview-panel { flex: none; min-height: 52vh; }
   #project-name { width: 150px; }
   #timeline-panel { min-height: 240px; }
