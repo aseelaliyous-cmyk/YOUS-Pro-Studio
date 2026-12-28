@@ -64,6 +64,9 @@ export interface UiState58 {
   recentItems: string[];
   paletteRecent: string[];
   inspectorSections: string[];
+  /** 6.0.1: last Inspector tab (basic/appearance/motion/color/advanced).
+   *  Missing in older preference files = 'basic'. */
+  inspectorTab: string;
   libraryView: 'grid' | 'list';
   librarySort: string;
   drawerWidth: number;
@@ -75,7 +78,8 @@ export function defaultUiState58(): UiState58 {
   return {
     theme: 'dark', locale: 'ar', density: 'advanced', motion: 'on',
     bannerDismissed: false, favorites: [], recentItems: [],
-    paletteRecent: [], inspectorSections: [], libraryView: 'grid',
+    paletteRecent: [], inspectorSections: [], inspectorTab: 'basic',
+    libraryView: 'grid',
     librarySort: 'name', drawerWidth: 0, startScreen: true,
     onboardingSeen: false,
   };
@@ -543,11 +547,16 @@ function uiIdList58(value: unknown, max: number, where: string): string[] {
 export function validateUiState58(input: unknown): UiState58 {
   if (input === undefined) return defaultUiState58();
   const obj = asRecord(input, 'preferences.uiState');
-  exactKeys(obj, [
+  // inspectorTab (6.0.1) is optional on read: files written before it
+  // must keep loading (default 'basic'), unknown keys still rejected.
+  const withTab = { inspectorTab: 'basic', ...obj };
+  exactKeys(withTab, [
     'theme', 'locale', 'density', 'motion', 'bannerDismissed', 'favorites',
-    'recentItems', 'paletteRecent', 'inspectorSections', 'libraryView',
+    'recentItems', 'paletteRecent', 'inspectorSections', 'inspectorTab',
+    'libraryView',
     'librarySort', 'drawerWidth', 'startScreen', 'onboardingSeen',
   ], 'preferences.uiState');
+  obj.inspectorTab = withTab.inspectorTab;
   const oneOf = <T extends string>(v: unknown, allowed: readonly T[], where: string): T => {
     if (!allowed.includes(v as T)) throw new PreferencesError(`${where} غير صالح`);
     return v as T;
@@ -570,6 +579,9 @@ export function validateUiState58(input: unknown): UiState58 {
     recentItems: uiIdList58(obj.recentItems, 100, 'preferences.uiState.recentItems'),
     paletteRecent: uiIdList58(obj.paletteRecent, 50, 'preferences.uiState.paletteRecent'),
     inspectorSections: uiIdList58(obj.inspectorSections, 32, 'preferences.uiState.inspectorSections'),
+    inspectorTab: oneOf(obj.inspectorTab,
+      ['basic', 'appearance', 'motion', 'color', 'advanced'] as const,
+      'preferences.uiState.inspectorTab'),
     libraryView: oneOf(obj.libraryView, ['grid', 'list'] as const, 'preferences.uiState.libraryView'),
     librarySort: obj.librarySort,
     drawerWidth: obj.drawerWidth === 0 ? 0

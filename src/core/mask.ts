@@ -35,10 +35,16 @@ export function maskSignedDistancePx(
     const qy = (py - (my + mh / 2)) / ry;
     return (Math.hypot(qx, qy) - 1) * Math.min(rx, ry);
   }
-  const dx = Math.max(mx - px, px - (mx + mw));
-  const dy = Math.max(my - py, py - (my + mh));
-  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0))
-    + Math.min(Math.max(dx, dy), 0);
+  // Rounded rect (6.0.1): exact SDF with the radius clamped to half the
+  // smaller mask side; radius 0 reduces to the plain rect distance.
+  const radius = Math.min(
+    Math.max(0, (mask.cornerRadius ?? 0) * Math.min(layerWpx, layerHpx)),
+    mw / 2, mh / 2,
+  );
+  const qx = Math.abs(px - (mx + mw / 2)) - (mw / 2 - radius);
+  const qy = Math.abs(py - (my + mh / 2)) - (mh / 2 - radius);
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0))
+    + Math.min(Math.max(qx, qy), 0) - radius;
 }
 
 /** Mask alpha 0..1 at layer-rect fraction (u, v), honoring feather/invert. */

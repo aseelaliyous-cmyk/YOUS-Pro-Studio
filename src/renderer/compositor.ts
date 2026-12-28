@@ -62,6 +62,7 @@ uniform vec3 uLift;
 uniform vec3 uGamma;
 uniform vec3 uGain;
 uniform vec3 uVignette; // amount, midpoint, feather
+uniform vec4 uTonal; // highlights, shadows, whites, blacks (6.0.1)
 uniform int uLutMode;   // 0 none, 1 = 1D, 2 = 3D tetrahedral
 uniform float uLutSize;
 uniform float uLutIntensity;
@@ -75,6 +76,7 @@ uniform int uMaskOn;
 uniform int uMaskType;  // 0 rect, 1 ellipse
 uniform vec4 uMaskRect; // x, y, w, h in layer-rect fractions
 uniform float uMaskFeather;
+uniform float uMaskRadius; // rounded corners, fraction of min layer dim
 uniform int uMaskInvert;
 uniform vec2 uMaskSize; // layer rect size in canvas px
 // 5.1 extras
@@ -106,8 +108,11 @@ float maskAlpha(vec2 uv) {
     vec2 q = (p - (mn + sz * 0.5)) / r;
     dist = (length(q) - 1.0) * min(r.x, r.y);
   } else {
-    vec2 d = max(mn - p, p - (mn + sz));
-    dist = length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0);
+    // Rounded rect SDF, mirroring core/mask.ts exactly (radius 0 = rect).
+    float radius = min(max(uMaskRadius, 0.0) * min(uMaskSize.x, uMaskSize.y),
+      min(sz.x, sz.y) * 0.5);
+    vec2 q = abs(p - (mn + sz * 0.5)) - (sz * 0.5 - radius);
+    dist = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
   }
   float featherPx = uMaskFeather * min(uMaskSize.x, uMaskSize.y);
   float a = featherPx <= 0.001
@@ -218,6 +223,18 @@ vec3 applyGrade(vec3 c, vec2 uv) {
   c.r *= (1.0 + 0.3 * temp) * (1.0 + 0.1 * tint);
   c.g *= (1.0 + 0.05 * temp) * (1.0 - 0.25 * tint);
   c.b *= (1.0 - 0.3 * temp) * (1.0 + 0.1 * tint);
+  // Tonal ranges (6.0.1), mirroring core/color.ts stage 4b exactly.
+  vec4 tonal = clamp(uTonal, vec4(-1.0), vec4(1.0));
+  if (tonal != vec4(0.0)) {
+    float luma = clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    float wShadows = (1.0 - luma) * (1.0 - luma);
+    float wHighlights = luma * luma;
+    float wb = max(0.0, (0.25 - luma) / 0.25);
+    float ww = max(0.0, (luma - 0.75) / 0.25);
+    float delta = 0.35 * (tonal.y * wShadows + tonal.x * wHighlights)
+      + 0.25 * (tonal.w * wb * wb + tonal.z * ww * ww);
+    c += vec3(delta);
+  }
   c = pow(max(c * uGain + uLift, vec3(0.0)), 1.0 / max(uGamma, vec3(0.01)));
   float hueDeg = uGradeB.w;
   if (abs(mod(hueDeg, 360.0)) > 0.000000001) {
@@ -595,7 +612,7 @@ export class Compositor {
     const gl = this.gl!;
     this.program = compileProgram(gl);
     if (!this.program) throw new Error('WebGL2 program failed to compile');
-    for (const name of ['uDst', 'uSrc', 'uCurve', 'uLut1d', 'uLut3d', 'uSize', 'uOpacity', 'uBlend', 'uKind', 'uCenter', 'uHalf', 'uRot', 'uClip', 'uFlip', 'uGradeOn', 'uGradeA', 'uGradeB', 'uLift', 'uGamma', 'uGain', 'uVignette', 'uLutMode', 'uLutSize', 'uLutIntensity', 'uChromaOn', 'uKeyColor', 'uChroma', 'uKeyDom', 'uAlphaPreview', 'uMaskOn', 'uMaskType', 'uMaskRect', 'uMaskFeather', 'uMaskInvert', 'uMaskSize',
+    for (const name of ['uDst', 'uSrc', 'uCurve', 'uLut1d', 'uLut3d', 'uSize', 'uOpacity', 'uBlend', 'uKind', 'uCenter', 'uHalf', 'uRot', 'uClip', 'uFlip', 'uGradeOn', 'uGradeA', 'uGradeB', 'uLift', 'uGamma', 'uGain', 'uVignette', 'uLutMode', 'uLutSize', 'uLutIntensity', 'uChromaOn', 'uKeyColor', 'uChroma', 'uKeyDom', 'uAlphaPreview', 'uMaskOn', 'uMaskType', 'uMaskRect', 'uMaskFeather', 'uMaskRadius', 'uMaskInvert', 'uMaskSize', 'uTonal',
       'uScaleX', 'uSkewTan', 'uBlurPx', 'uClipCircle', 'uFxA', 'uFxB',
       'uQuadInv', 'uQuadOn', 'uFreeCount', 'uFreePts[0]', 'uFreeFeather', 'uFreeInvert',
       'uBrush', 'uBrushOn', 'uBrushBlurPx']) {
@@ -677,6 +694,8 @@ export class Compositor {
     gl.uniform3f(u('uGamma'), grade.gamma.r, grade.gamma.g, grade.gamma.b);
     gl.uniform3f(u('uGain'), grade.gain.r, grade.gain.g, grade.gain.b);
     gl.uniform3f(u('uVignette'), grade.vignette.amount, grade.vignette.midpoint, grade.vignette.feather);
+    gl.uniform4f(u('uTonal'), grade.highlights ?? 0, grade.shadows ?? 0,
+      grade.whites ?? 0, grade.blacks ?? 0);
     // Curve texture 256x1 RGBA: R/G/B per-channel, A master.
     const curveKey = JSON.stringify(grade.curves);
     gl.activeTexture(gl.TEXTURE2);
@@ -760,6 +779,7 @@ export class Compositor {
     gl.uniform1i(u('uMaskType'), mask.type === 'ellipse' ? 1 : 0);
     gl.uniform4f(u('uMaskRect'), mask.x, mask.y, mask.w, mask.h);
     gl.uniform1f(u('uMaskFeather'), mask.feather);
+    gl.uniform1f(u('uMaskRadius'), mask.cornerRadius ?? 0);
     gl.uniform1i(u('uMaskInvert'), mask.invert ? 1 : 0);
     gl.uniform2f(u('uMaskSize'), Math.max(1, sizePx.w), Math.max(1, sizePx.h));
   }

@@ -2148,3 +2148,64 @@ input, textarea, select,
   background: var(--accent, #4f8cff);
 }
 .font59-card { text-align: start; }
+
+/* ---- 6.0.1 five-tab Inspector + library scroll root fixes ----
+   The library list and inspector body are the ONLY scroll areas of
+   their panels: flex:1 + min-height:0 pins the panel head / tab bar /
+   tools above them and stops content height from resizing the panel
+   (the old flex:0 1 auto let huge virtual content shrink siblings). */
+#library-list { flex: 1 1 auto; min-height: 0; }
+#library-tools, #library-hint { flex: none; }
+#inspector-body { flex: 1 1 auto; min-height: 0; }
+.insp60-tabs {
+  display: flex; gap: 2px; margin: 4px 0 10px; padding: 3px;
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: var(--r-md); position: sticky; top: -12px; z-index: 5;
+}
+.insp60-tab {
+  flex: 1 1 0; min-width: 0; display: flex; flex-direction: column;
+  align-items: center; gap: 2px; padding: 6px 2px;
+  border: 1px solid transparent; border-radius: var(--r-sm);
+  background: transparent; color: var(--muted);
+  font-size: var(--fs-xs); font-weight: 650; line-height: 1.2;
+}
+.insp60-tab .insp60-tab-label {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 11px;
+}
+.insp60-tab:hover:not(:disabled) { color: var(--text); background: var(--panel-3); }
+/* Identity turquoise (the 5.7 layer redefined --teal to the blue
+   accent, so the active tab pins the brand turquoise explicitly). */
+.insp60-tabs .insp60-tab.active {
+  color: #00c2a8; border-color: #00c2a8;
+  background: var(--panel); box-shadow: inset 0 -2px 0 #00c2a8;
+}
+html[data-theme="light"] .insp60-tabs .insp60-tab.active {
+  color: #00806d; border-color: #00806d;
+  box-shadow: inset 0 -2px 0 #00806d;
+}
+.insp60-tab:focus-visible { outline: 2px solid #00c2a8; outline-offset: 1px; }
+.insp60-panel[hidden] { display: none; }
+.insp60-group { margin-bottom: 8px; }
+.insp60-group-body {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  padding: 0 10px 10px;
+}
+.insp60-group-body > * { min-width: 0; }
+.insp60-group-body > .field.wide,
+.insp60-group-body > details,
+.insp60-group-body > section,
+.insp60-group-body > .panel-actions,
+.insp60-group-body > .kf-diamond-row,
+.insp60-group-body > .mask-slider-row,
+.insp60-group-body > .insp60-unit,
+.insp60-group-body > .ui55-insp-head,
+.insp60-group-body > .insp-sub,
+.insp60-group-body > .hint,
+.insp60-group-body > .feature-note,
+.insp60-group-body > .kv { grid-column: 1 / -1; }
+.insp60-unit .field-grid { margin-bottom: 6px; }
+.insp60-empty { padding: 8px 2px; }
+@media (max-width: 900px) {
+  .insp60-tab { font-size: 11px; padding-inline: 1px; }
+}

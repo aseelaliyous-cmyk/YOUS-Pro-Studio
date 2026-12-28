@@ -334,10 +334,15 @@ export function virtualWindow(
 ): { start: number; end: number } {
   if (total <= 0 || itemHeight <= 0 || columns <= 0) return { start: 0, end: 0 };
   const rows = Math.ceil(total / columns);
-  const firstRow = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
+  // Clamp into the content: a stale scrollTop past the end (filter shrank
+  // the list, panel resized) must show the last rows, never an empty
+  // window (6.0.1 library-scroll fix).
+  const maxScroll = Math.max(0, rows * itemHeight - Math.max(0, viewportHeight));
+  const clampedScroll = Math.min(Math.max(0, scrollTop), maxScroll);
+  const firstRow = Math.max(0, Math.floor(clampedScroll / itemHeight) - overscan);
   const lastRow = Math.min(
     rows - 1,
-    Math.ceil((scrollTop + viewportHeight) / itemHeight) + overscan,
+    Math.ceil((clampedScroll + viewportHeight) / itemHeight) + overscan,
   );
   return {
     start: firstRow * columns,
@@ -480,6 +485,25 @@ export class Library54 {
   private windowSignature = '';
   /** Bumped when a thumbnail/waveform arrives so the window repaints. */
   private mediaVersion56 = 0;
+  /**
+   * 6.0.1: whether the media tab currently owns the shared container.
+   * The container is reused by every library section (shapes, text,
+   * templates, elements...); before this flag the permanent scroll
+   * listener below ran renderWindow() for those sections too and
+   * replaceChildren(toolbar, spacer) wiped their content on the first
+   * wheel scroll, leaving only the media toolbar visible. The host
+   * deactivates on section switch; the class check in the listener is
+   * a second guard.
+   */
+  private active60 = true;
+  /** Media scroll position saved across section switches. */
+  private savedScrollTop60 = 0;
+  /** True between activate60() and the first render after it. */
+  private restoreScroll60 = false;
+  private resizeObserver60: ResizeObserver | null = null;
+  /** Last rendered window [start, end), for thumbnail-refresh scoping. */
+  private windowStart60 = 0;
+  private windowEnd60 = 0;
 
   constructor(container: HTMLElement, host: Library54Host) {
     this.container = container;
@@ -494,21 +518,66 @@ export class Library54 {
     this.filters = { ...defaultLibraryFilters(), sort: parseLibrarySort(storedSort) };
     this.container.classList.add('lib54-virtual');
     this.container.addEventListener('scroll', () => {
+      // Only the media section's own scrolling drives the virtual
+      // window; other sections share this container (see active60).
+      if (!this.active60 || !this.container.classList.contains('lib54-virtual')) return;
       if (this.raf) return;
       this.raf = requestAnimationFrame(() => {
         this.raf = 0;
         this.renderWindow();
       });
     });
+    // Panel resize changes the column count / viewport: recompute the
+    // window instead of leaving stale geometry until the next scroll.
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver60 = new ResizeObserver(() => {
+        if (this.active60 && this.container.classList.contains('lib54-virtual')) {
+          this.renderWindow();
+        }
+      });
+      this.resizeObserver60.observe(this.container);
+    }
   }
 
   get view(): LibraryViewMode { return this.viewMode; }
   get currentFilters(): LibraryFilters { return { ...this.filters }; }
 
+  get isActive60(): boolean { return this.active60; }
+
+  /** Host: another library section took the shared container. Saves the
+   *  media scroll position and stops all media rendering/scroll work. */
+  deactivate60(): void {
+    if (!this.active60) return;
+    this.savedScrollTop60 = this.container.scrollTop;
+    this.active60 = false;
+    if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+    this.closeDetails();
+  }
+
+  /** Host: the media section owns the container again. The next render
+   *  restores the saved scroll position (not the top). */
+  activate60(): void {
+    if (!this.active60) this.restoreScroll60 = true;
+    this.active60 = true;
+  }
+
   setViewMode(mode: LibraryViewMode): void {
+    if (mode === this.viewMode) { this.render(); return; }
+    // Keep the first visible item anchored across Grid/List instead of
+    // jumping back to the top.
+    const toolbarH = this.toolbarEl?.offsetHeight || 0;
+    const anchorRow = Math.max(0,
+      Math.floor((this.container.scrollTop - toolbarH) / this.rowHeight()));
+    const anchorIndex = Math.min(this.items.length - 1, anchorRow * this.columns);
     this.viewMode = mode;
     try { localStorage.setItem(LIBRARY_VIEW_KEY, mode); } catch { /* ignore */ }
-    this.render(true);
+    this.render();
+    if (anchorIndex > 0) {
+      const cols = this.computeColumns();
+      const row = Math.floor(anchorIndex / cols);
+      this.container.scrollTop = toolbarH + row * this.rowHeight();
+      this.renderWindow();
+    }
   }
 
   setFilters(patch: Partial<LibraryFilters>): void {
@@ -528,12 +597,29 @@ export class Library54 {
 
   /** Recompute the filtered list and render the visible window. */
   render(resetScroll = false): void {
+    if (!this.active60) return;
     this.items = filterMediaAssets(this.host.getAssets(), this.filters);
+    // The host strips the virtual classes while another section owns
+    // the container; reclaim them on every media render or returning
+    // to media would leave the other section's content on screen.
+    this.container.classList.add('lib54-virtual');
     this.container.classList.toggle('lib54-grid-mode', this.viewMode === 'grid');
     this.container.classList.toggle('lib54-list-mode', this.viewMode === 'list');
     // Host-driven renders always repaint (proxy badges/selection may have
     // changed); only scroll-driven renders may skip an unchanged window.
     this.renderWindow(resetScroll, true);
+    if (this.restoreScroll60) {
+      this.restoreScroll60 = false;
+      if (!resetScroll && this.savedScrollTop60 > 0
+        && this.container.querySelector(':scope > .lib54-spacer')) {
+        // Returning from another section: the container scroll was reset
+        // by the other section's content; restore the media position.
+        // Only on this first render back — never fight the user's own
+        // scrolling while the media section stays open.
+        this.container.scrollTop = this.savedScrollTop60;
+        this.renderWindow(false, true);
+      }
+    }
   }
 
   /** Re-render visible rows only (e.g. after a thumbnail arrived). */
@@ -666,6 +752,7 @@ export class Library54 {
   }
 
   private renderWindow(resetScroll = false, force = false): void {
+    if (!this.active60 || !this.container.classList.contains('lib54-virtual')) return;
     if (resetScroll) this.container.scrollTop = 0;
     const total = this.items.length;
     const toolbar = this.ensureToolbar();
@@ -709,6 +796,8 @@ export class Library54 {
       return;
     }
     this.windowSignature = signature;
+    this.windowStart60 = win.start;
+    this.windowEnd60 = win.end;
     // Remove rows outside the window; rebuild the window.
     spacerEl.replaceChildren();
     for (let i = win.start; i < win.end; i++) {
@@ -794,8 +883,14 @@ export class Library54 {
           void this.host.fetchThumbnail(asset).then((url) => {
             if (url) {
               this.thumbCache.set(asset.id, url);
-              this.mediaVersion56 += 1;
-              this.refreshVisible();
+              // Repaint only if this card is in the current window;
+              // rebuilding on every arrival fights an active scroll.
+              if (this.active60 && this.items
+                .slice(this.windowStart60, this.windowEnd60)
+                .some((a) => a.id === asset.id)) {
+                this.mediaVersion56 += 1;
+                this.refreshVisible();
+              }
             }
           }).catch(() => undefined).finally(() => {
             this.pendingThumbs.delete(asset.id);
@@ -846,8 +941,12 @@ export class Library54 {
       void this.host.fetchWaveform(asset).then((wave) => {
         if (wave) {
           this.waveCache.set(asset.id, wave);
-          this.mediaVersion56 += 1;
-          this.refreshVisible();
+          if (this.active60 && this.items
+            .slice(this.windowStart60, this.windowEnd60)
+            .some((a) => a.id === asset.id)) {
+            this.mediaVersion56 += 1;
+            this.refreshVisible();
+          }
         }
       }).catch(() => undefined).finally(() => {
         this.pendingWaves.delete(asset.id);

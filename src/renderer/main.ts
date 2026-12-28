@@ -101,6 +101,10 @@ import {
   previewHitClip59, timelinePress59, type PreviewLayer59,
 } from './ui59-inspector.js';
 import {
+  buildInspectorTabs60, copyMotion60, parseInspectorTab60, pasteMotion60,
+  type InspectorTab60, type MotionClipboard60,
+} from './ui60-inspector.js';
+import {
   bulkSection59, openProjectSettings59, type ProjectBulkHost59,
 } from './ui59-project-bulk.js';
 import {
@@ -281,6 +285,10 @@ let library54: Library54 | null = null;
 let startScreen54: StartScreen54 | null = null;
 type LibraryTab = 'media' | 'text' | 'shapes' | 'templates' | 'elements' | 'layouts' | 'animations' | 'transitions51' | 'content52';
 let libraryTab: LibraryTab = 'media';
+// 6.0.1 five-tab Inspector: last tab persists in Preferences uiState.
+let inspectorTab60: InspectorTab60 = 'basic';
+let inspectorSelectionKey60 = '';
+let motionClipboard60: MotionClipboard60 | null = null;
 // 5.9 two-level library navigation: level 1 is the tabs menu filling
 // the panel; pressing a tab opens only that section (level 2, tabs
 // hidden) with a back button returning to the menu. The panel starts
@@ -635,7 +643,15 @@ function render(opts: RenderOpts = {}): void {
   if (!opts.skipLibrary) renderLibrary();
   updateExportSummary();
   const focusInInspector = ui.inspectorBody.contains(document.activeElement);
-  if (!opts.skipInspector && !focusInInspector) renderInspector();
+  // 6.0.1: a selection change always rebuilds the Inspector (even
+  // with focus inside it) — otherwise keyboard/timeline selection
+  // left the previous element's tabs and values on screen.
+  const selectionKey60 = store.state.session.selection.join(',')
+    + '|' + (selectedAssetId ?? '');
+  if (!opts.skipInspector
+    && (!focusInInspector || selectionKey60 !== inspectorSelectionKey60)) {
+    renderInspector();
+  }
   renderTrackHeaders();
   // 5.4 empty states: timeline overlay + inspector note when nothing is
   // selected (renderInspector leaves the body empty in that case).
@@ -1657,8 +1673,14 @@ function renderLibrary(): void {
   const matches = (text: string) => !query || text.toLowerCase().includes(query);
   // 5.4 Lane A: the media tab owns the virtual list classes; other tabs
   // render plain block content into the same container.
+  // 6.0.1: deactivate Library54 while another section owns the shared
+  // container — its scroll listener used to wipe that section's content
+  // on the first wheel scroll (only the media toolbar stayed visible).
   if (libraryTab !== 'media') {
+    library54?.deactivate60();
     ui.libraryList.classList.remove('lib54-virtual', 'lib54-grid-mode', 'lib54-list-mode');
+  } else {
+    library54?.activate60();
   }
   ui.libraryCategory.hidden = libraryTab !== 'shapes' && libraryTab !== 'templates'
     && libraryTab !== 'media';
@@ -2547,7 +2569,367 @@ function propertiesGroups59(
   return out;
 }
 
+
+/** 6.0.1: move the already-built inspector controls (everything after
+ *  the title/subtitle) into the five tabs. Controls are moved, never
+ *  recreated, so every existing property keeps its wiring and undo. */
+function tabifyInspector60(body: HTMLElement, keepCount: number): void {
+  const nodes = ([...body.children] as HTMLElement[]).slice(keepCount);
+  for (const node of nodes) node.remove();
+  body.append(buildInspectorTabs60(nodes, {
+    activeTab: inspectorTab60,
+    onTabChange: (tab) => {
+      inspectorTab60 = tab;
+      syncUiState58({ inspectorTab: tab });
+    },
+  }));
+}
+
+/**
+ * 6.0.1 controls that complete the five-tab spec on real engine paths:
+ * duration/end, effective size, centering, track lock/hide, rounded
+ * corners (mask radius), copy/paste motion, keyframe timing/easing,
+ * tonal color ranges + reset, layer order, reverse, technical info.
+ * Each unit pins its tab/group; nothing here is decorative.
+ */
+function inspectorExtra60(
+  track: Track, clip: Clip, localFrame: number,
+  patch: (label: string, field: string, p: ClipPatch) => boolean,
+): HTMLElement {
+  const root = el('section', 'feature-section insp60-extra');
+  const unit = (
+    tab: InspectorTab60, group: string, children: HTMLElement[],
+  ): void => {
+    const wrap = el('div', 'insp60-unit');
+    wrap.dataset.tab60 = tab;
+    wrap.dataset.group60 = group;
+    const grid = el('div', 'field-grid');
+    grid.append(...children);
+    wrap.append(grid);
+    root.append(wrap);
+  };
+  const duration = clipDurationFrames(clip);
+
+  // Basic: duration + end (start/source fields already exist).
+  unit('basic', 'identity', [
+    numField('مدة العنصر (إطار)', duration, '1', (v) => {
+      const frames = Math.max(1, Math.round(v));
+      const sourceSpan = clip.frozen ? frames : Math.round(frames * clip.speed);
+      return patch('مدة العنصر', 'duration60',
+        { sourceOut: clip.sourceIn + Math.max(1, sourceSpan) });
+    }),
+    numField('نهاية العنصر (إطار)', clipEndFrame(clip), '1', (v) =>
+      patch('نهاية العنصر', 'end60',
+        { startFrame: Math.max(0, Math.round(v) - duration) })),
+  ]);
+
+  // Basic: effective pixel size where a real base box exists. Text and
+  // shape already expose their box/width fields directly.
+  const asset = assetOfClip(clip);
+  const baseBox = clip.kind === 'media' && asset?.probe.width && asset.probe.height
+    ? { width: asset.probe.width, height: asset.probe.height }
+    : clip.kind === 'sequence' || clip.kind === 'background'
+      || clip.kind === 'particles' || clip.kind === 'vfx'
+      ? { width: seq().width, height: seq().height }
+      : clip.kind === 'motion' && clip.motion
+        ? { width: clip.motion.width, height: clip.motion.height }
+        : null;
+  if (baseBox) {
+    const effW = baseBox.width * clip.transform.scale
+      * (clip.transform.scaleX ?? 1);
+    const effH = baseBox.height * clip.transform.scale
+      * (clip.transform.scaleY ?? 1);
+    unit('basic', 'transform', [
+      numField('العرض الفعلي (بكسل)', Math.round(effW), '1', (v) => patch(
+        'العرض الفعلي', 'effW60',
+        { transform: { scaleX: Math.max(0.01, v)
+          / (baseBox.width * clip.transform.scale) } })),
+      numField('الارتفاع الفعلي (بكسل)', Math.round(effH), '1', (v) => patch(
+        'الارتفاع الفعلي', 'effH60',
+        { transform: { scaleY: Math.max(0.01, v)
+          / (baseBox.height * clip.transform.scale) } })),
+    ]);
+  }
+
+  // Basic: centering (transform origin is the frame center), element
+  // show/hide, and its track's lock/hide.
+  const alignRow = el('div', 'panel-actions');
+  alignRow.append(
+    button('توسيط أفقي', 'جعل X صفراً: مركز الإطار أفقياً', () => {
+      patch('توسيط أفقي', 'centerX60', { transform: { x: 0 } });
+      render();
+    }),
+    button('توسيط عمودي', 'جعل Y صفراً: مركز الإطار عمودياً', () => {
+      patch('توسيط عمودي', 'centerY60', { transform: { y: 0 } });
+      render();
+    }),
+    button('توسيط كامل', 'توسيط العنصر في الإطار أفقياً وعمودياً', () => {
+      patch('توسيط كامل', 'center60', { transform: { x: 0, y: 0 } });
+      render();
+    }),
+    button('إعادة ضبط التحويل', 'موضع ومقياس ودوران وارتكاز إلى الافتراضي', () => {
+      patch('إعادة ضبط التحويل', 'resetTransform60', {
+        transform: {
+          x: 0, y: 0, scale: 1, scaleX: 1, scaleY: 1, rotation: 0,
+          anchorX: 0, anchorY: 0,
+        },
+      });
+      render();
+    }),
+  );
+  const alignWrap = el('div', 'insp60-unit');
+  alignWrap.dataset.tab60 = 'basic';
+  alignWrap.dataset.group60 = 'align';
+  const alignGrid = el('div', 'field-grid');
+  alignGrid.append(
+    checkField('إظهار العنصر', clip.enabled !== false,
+      (v) => patch(v ? 'إظهار العنصر' : 'إخفاء العنصر', 'enabled60',
+        { enabled: v })),
+    checkField('قفل المسار', track.locked, (v) => {
+      const ok = run(v ? 'قفل المسار' : 'فتح قفل المسار',
+        (s) => setTrackFlags(s, track.id, { locked: v }));
+      render();
+      return ok;
+    }),
+    checkField('إخفاء المسار', track.hidden, (v) => {
+      const ok = run(v ? 'إخفاء المسار' : 'إظهار المسار',
+        (s) => setTrackFlags(s, track.id, { hidden: v }));
+      render();
+      return ok;
+    }),
+  );
+  alignWrap.append(alignRow, alignGrid);
+  root.append(alignWrap);
+
+  // Appearance: rounded corners via the real mask SDF (preview+export).
+  if (clip.kind !== 'caption' && clip.kind !== 'adjustment'
+    && clip.kind !== 'text') {
+    unit('appearance', 'style', [
+      numField('استدارة زوايا العنصر ٪',
+        Math.round((clip.mask?.cornerRadius ?? 0) * 100), '1', (v) => {
+          const radius = Math.max(0, Math.min(50, v)) / 100;
+          const current = clip.mask;
+          if (!current && radius === 0) return true;
+          if (current && radius === 0 && current.type === 'rect'
+            && current.x === 0 && current.y === 0 && current.w === 1
+            && current.h === 1 && current.feather === 0 && !current.invert) {
+            return patch('استدارة الزوايا', 'radius60', { mask: null });
+          }
+          const mask = current
+            ? { ...current, type: 'rect' as const, cornerRadius: radius }
+            : {
+              type: 'rect' as const, x: 0, y: 0, w: 1, h: 1,
+              feather: 0, invert: false, cornerRadius: radius,
+            };
+          return patch('استدارة الزوايا', 'radius60', { mask });
+        }),
+    ]);
+  }
+
+  // Motion: copy/paste motion, easing at the playhead, keyframe timing.
+  const motionWrap = el('div', 'insp60-unit');
+  motionWrap.dataset.tab60 = 'motion';
+  motionWrap.dataset.group60 = 'keyframes';
+  const motionRow = el('div', 'panel-actions');
+  const pasteBtn = button('لصق الحركة', motionClipboard60
+    ? 'تطبيق الكي فريم وحركة الدخول/الخروج المنسوخة على هذا العنصر'
+    : 'انسخ حركة عنصر أولاً', () => {
+    if (!motionClipboard60) {
+      setStatus('لا حركة منسوخة بعد — انسخ حركة عنصر أولاً', true);
+      return;
+    }
+    const pasted = pasteMotion60(clip.kind, motionClipboard60, duration);
+    const ok = run('لصق الحركة', (s) => {
+      let next = setClipKeyframes(s, clip.id, pasted.keyframes);
+      if (pasted.animation) {
+        next = updateClipProps(next, clip.id,
+          { animation: pasted.animation });
+      }
+      return next;
+    });
+    if (ok) setStatus('لُصقت الحركة على العنصر — Ctrl+Z للتراجع');
+    render();
+  });
+  pasteBtn.disabled = !motionClipboard60;
+  motionRow.append(
+    button('نسخ الحركة', 'نسخ كل كي فريم هذا العنصر وحركة دخوله وخروجه', () => {
+      motionClipboard60 = copyMotion60(clip);
+      const count = Object.values(motionClipboard60.keyframes)
+        .reduce((n, t) => n + (t?.length ?? 0), 0);
+      setStatus(`نُسخت الحركة (${count} كي فريم) — حدّد عنصراً آخر والصقها`);
+      render();
+    }),
+    pasteBtn,
+  );
+  motionWrap.append(motionRow);
+  const kfAtPlayhead = (Object.entries(clip.keyframes ?? {}) as
+    [AnimatableProp, { frame: number; easing: string }[]][])
+    .filter(([, t]) => t?.some((kf) => kf.frame === localFrame));
+  if (kfAtPlayhead.length > 0) {
+    const easingGrid = el('div', 'field-grid');
+    easingGrid.append(selectField(
+      'تخفيف كي فريم المؤشر',
+      kfAtPlayhead[0]![1].find((kf) => kf.frame === localFrame)!.easing,
+      [['bezier', 'ناعم Bézier'], ['linear', 'خطي'], ['hold', 'ثابت Hold']],
+      (v) => {
+        const next: ClipKeyframes = { ...(clip.keyframes ?? {}) };
+        for (const [prop, trackKf] of Object.entries(next) as
+          [AnimatableProp, NonNullable<ClipKeyframes[AnimatableProp]>][]) {
+          next[prop] = trackKf.map((kf) => kf.frame === localFrame
+            ? { ...kf, easing: v as typeof kf.easing } : kf);
+        }
+        const ok = run('تخفيف الكي فريم',
+          (s) => setClipKeyframes(s, clip.id, next));
+        render();
+        return ok;
+      },
+    ));
+    motionWrap.append(easingGrid);
+  }
+  // Keyframe timing edit for the four core motion props.
+  const timingProps: [AnimatableProp, string][] = [
+    ['position', 'الموضع'], ['scale', 'المقياس'],
+    ['rotation', 'الدوران'], ['opacity', 'الشفافية'],
+  ];
+  const timingFields: HTMLElement[] = [];
+  for (const [prop, label] of timingProps) {
+    for (const kf of clip.keyframes?.[prop] ?? []) {
+      timingFields.push(numField(
+        `توقيت كي فريم ${label} عند ${kf.frame}`, kf.frame, '1', (v) => {
+          const target = Math.max(0, Math.min(duration - 1, Math.round(v)));
+          const trackKf = clip.keyframes?.[prop] ?? [];
+          const moved = upsertKeyframe(
+            removeKeyframe(trackKf, kf.frame), { ...kf, frame: target });
+          const next: ClipKeyframes = {
+            ...(clip.keyframes ?? {}), [prop]: moved,
+          };
+          const ok = run(`توقيت كي فريم ${label}`,
+            (s) => setClipKeyframes(s, clip.id, next));
+          render();
+          return ok;
+        }));
+    }
+  }
+  if (timingFields.length > 0) {
+    const timingGrid = el('div', 'field-grid');
+    timingGrid.append(...timingFields);
+    motionWrap.append(timingGrid);
+  }
+  root.append(motionWrap);
+
+  // Color: tonal ranges + reset (wheels/curves/LUT/chroma/scopes open
+  // in the color workspace from the color-tools group).
+  if (clip.kind === 'media' || clip.kind === 'adjustment'
+    || clip.kind === 'sequence') {
+    const gradePatch = (
+      label: string, key: 'highlights' | 'shadows' | 'whites' | 'blacks',
+      v: number,
+    ): boolean => patch(label, `tonal60:${key}`, {
+      grade: { ...clone(clip.grade), [key]: Math.max(-1, Math.min(1, v)) },
+    });
+    const colorWrap = el('div', 'insp60-unit');
+    colorWrap.dataset.tab60 = 'color';
+    colorWrap.dataset.group60 = 'grade';
+    const colorGrid = el('div', 'field-grid');
+    colorGrid.append(
+      numField('الإضاءات Highlights', clip.grade.highlights ?? 0, '0.05',
+        (v) => gradePatch('الإضاءات', 'highlights', v)),
+      numField('الظلال Shadows', clip.grade.shadows ?? 0, '0.05',
+        (v) => gradePatch('الظلال', 'shadows', v)),
+      numField('البياض Whites', clip.grade.whites ?? 0, '0.05',
+        (v) => gradePatch('البياض', 'whites', v)),
+      numField('السواد Blacks', clip.grade.blacks ?? 0, '0.05',
+        (v) => gradePatch('السواد', 'blacks', v)),
+    );
+    const colorRow = el('div', 'panel-actions');
+    colorRow.append(button('إعادة ضبط اللون',
+      'تصفير كل درجة لون هذا العنصر (قابل للتراجع)', () => {
+        patch('إعادة ضبط اللون', 'resetColor60',
+          { grade: defaultColorGrade() });
+        render();
+      }));
+    colorWrap.append(colorGrid, colorRow);
+    root.append(colorWrap);
+  }
+
+  // Advanced: reverse (media/sequence), layer order, technical info.
+  if (clip.kind === 'media' || clip.kind === 'sequence') {
+    unit('advanced', 'speed', [
+      checkField('عكس التشغيل Reverse', Boolean(clip.speedCurve?.reverse),
+        (v) => patch(v ? 'عكس التشغيل' : 'إلغاء عكس التشغيل', 'reverse60', {
+          speedCurve: {
+            keyframes: clip.speedCurve?.keyframes?.length
+              ? clone(clip.speedCurve.keyframes)
+              : [{ at: 0, speed: 1, easing: 'smooth' as const }],
+            reverse: v,
+          },
+        })),
+    ]);
+  }
+  const advWrap = el('div', 'insp60-unit');
+  advWrap.dataset.tab60 = 'advanced';
+  advWrap.dataset.group60 = 'compositing';
+  const trackIndex = seq().tracks.findIndex((t) => t.id === track.id);
+  const layerRow = el('div', 'panel-actions');
+  const moveLayer = (delta: number, label: string): void => {
+    try {
+      const ok = run(label, (s) => moveSelection59(s, [clip.id], 0, delta).state);
+      if (ok) setStatus(`${label} — Ctrl+Z للتراجع`);
+    } catch (e) {
+      setStatus(errText(e), true);
+    }
+    render();
+  };
+  layerRow.append(
+    button('طبقة لأعلى', 'نقل العنصر إلى المسار فوقه (ترتيب الطبقات)',
+      () => moveLayer(-1, 'طبقة لأعلى')),
+    button('طبقة لأسفل', 'نقل العنصر إلى المسار تحته (ترتيب الطبقات)',
+      () => moveLayer(1, 'طبقة لأسفل')),
+  );
+  advWrap.append(
+    el('div', 'insp-sub',
+      `المسار «${track.name}» (${trackIndex + 1} من ${seq().tracks.length})`
+      + ` · ترتيب الطبقات يتبع ترتيب المسارات`),
+    layerRow,
+  );
+  root.append(advWrap);
+
+  const techWrap = el('div', 'insp60-unit');
+  techWrap.dataset.tab60 = 'advanced';
+  techWrap.dataset.group60 = 'technical';
+  const techRows: [string, string][] = [
+    ['النوع', clip.kind],
+    ['المعرّف', clip.id.slice(0, 8)],
+    ['المسار', track.name],
+    ['البداية / النهاية', `${clip.startFrame} / ${clipEndFrame(clip)}`],
+    ['المصدر', `${clip.sourceIn} إلى ${clip.sourceOut}`],
+    ['السرعة', `${clip.speed}×`],
+  ];
+  if (asset) {
+    techRows.push(['الملف', asset.name], ['الحالة', STATE_AR[asset.state]]);
+    if (asset.probe.width && asset.probe.height) {
+      techRows.push(['الدقة الأصلية',
+        `${asset.probe.width}×${asset.probe.height}`]);
+    }
+    if (asset.probe.videoCodec) {
+      techRows.push(['ترميز الفيديو', asset.probe.videoCodec]);
+    }
+    if (asset.probe.audioCodec) {
+      techRows.push(['ترميز الصوت', asset.probe.audioCodec]);
+    }
+  }
+  for (const [k, v] of techRows) {
+    const row = el('div', 'kv');
+    row.append(el('span', undefined, k), el('b', undefined, v));
+    techWrap.append(row);
+  }
+  root.append(techWrap);
+  return root;
+}
+
 function renderInspector(): void {
+  inspectorSelectionKey60 = store.state.session.selection.join(',')
+    + '|' + (selectedAssetId ?? '');
   const body = ui.inspectorBody;
   body.replaceChildren();
   const s = seq();
@@ -2996,6 +3378,8 @@ function renderInspector(): void {
     if (asset) {
       body.append(el('div', 'insp-sub', `المصدر: ${asset.name} (${STATE_AR[asset.state]})`));
     }
+    body.append(inspectorExtra60(track, clip, localFrame, patch));
+    tabifyInspector60(body, 2);
     return;
   }
 
@@ -3014,6 +3398,7 @@ function renderInspector(): void {
     body.append(row);
     // 5.9 bulk edit: shared properties + group operations.
     body.append(bulkSection59(projectBulkHost59));
+    tabifyInspector60(body, 2);
     return;
   }
 
@@ -5994,6 +6379,7 @@ function applyUiState58(): void {
   }
   motionPref55 = st.motion;
   syncMotion55();
+  inspectorTab60 = parseInspectorTab60(st.inspectorTab);
   if (!yous) ui.electronWarning.hidden = st.bannerDismissed;
 }
 
@@ -6786,6 +7172,100 @@ maybeShowOnboarding54();
 if (new URLSearchParams(window.location.search).has('smoke')) {
   const testApi = {
     compositorMode: compositor.mode,
+    /** 6.0.1 Inspector/library verification scene (smoke only): one
+     *  clip of each kind plus 300 library assets, so an external
+     *  harness can drive the real tabs and library scrolling. */
+    async stage60(): Promise<Record<string, unknown>> {
+      document.querySelectorAll('.modal51-backdrop').forEach((n) => n.remove());
+      [...document.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('تخط'))?.click();
+      await ensureShapeImage('031_heart');
+      const project = makeProject('اختبار 6.0.1');
+      const sequence = project.sequences[0]!;
+      sequence.width = 1280;
+      sequence.height = 720;
+      const assets: MediaAsset[] = Array.from({ length: 300 }, (_, i) => ({
+        id: newId(),
+        name: `clip-${String(i).padStart(3, '0')}.${i % 3 === 2 ? 'wav' : 'mp4'}`,
+        kind: i % 3 === 2 ? 'audio' : 'video',
+        state: i % 37 === 0 ? 'offline' : 'online',
+        size: 1_000_000 + i, mtimeMs: 1700000000000 + i,
+        contentHash: 'a'.repeat(64),
+        probe: {
+          width: 1920, height: 1080, durationSec: 30,
+          videoCodec: 'h264', audioCodec: 'aac', channels: 2,
+          sampleRate: 48000, fps: { num: 30, den: 1 },
+        },
+        relPath: `folder${i % 5}/clip-${i}.mp4`,
+      }));
+      project.mediaPool.push(...assets);
+      let state: EditorState = { project, session: makeSession(project) };
+      const trackOf = (kind: TrackKind, index = 0) =>
+        activeSequence(state).tracks.filter((t) => t.kind === kind)[index]!;
+      const ids: Record<string, string> = {};
+      const video = addClip(state, {
+        trackId: trackOf('video', 1).id, kind: 'media', name: 'فيديو',
+        mediaId: assets[1]!.id, startFrame: 0, sourceIn: 0, sourceOut: 150,
+      });
+      state = video.state; ids.video = video.clipId;
+      const audio = addClip(state, {
+        trackId: trackOf('audio', 0).id, kind: 'media', name: 'صوت',
+        mediaId: assets[2]!.id, startFrame: 0, sourceIn: 0, sourceOut: 150,
+      });
+      state = audio.state; ids.audio = audio.clipId;
+      const bg = addElementClip(state, {
+        kind: 'background', name: 'خلفية', sourceIn: 0, sourceOut: 150,
+        background: { type: 'gradient', color1: '#0f172a', color2: '#2563eb', angle: 135 },
+      });
+      state = bg.state; ids.background = bg.clipId;
+      const text = addElementClip(state, {
+        kind: 'text', name: 'عنوان', text: 'مرحباً بالعالم',
+        sourceIn: 0, sourceOut: 150,
+        textStyle: { ...defaultTextStyle(), fontSize: 72 },
+        transform: { x: 0, y: -200, scale: 1, rotation: 0 },
+      });
+      state = text.state; ids.text = text.clipId;
+      state = addTrack(state, 'video').state;
+      const shape = addElementClip(state, {
+        kind: 'shape', name: 'شكل', sourceIn: 0, sourceOut: 150,
+        shape: { catalogId: '031_heart', width: 300, height: 300, flipX: false, flipY: false },
+        transform: { x: -400, y: 150, scale: 1, rotation: 0 },
+      });
+      state = shape.state; ids.shape = shape.clipId;
+      state = addTrack(state, 'video').state;
+      const motion = addClip(state, {
+        trackId: trackOf('video', 0).id, kind: 'motion', name: 'موشن',
+        startFrame: 0, sourceIn: 0, sourceOut: 150,
+        motion: defaultMotionStyle('bar'),
+        transform: { x: 350, y: 120, scale: 0.7, rotation: 0 },
+      });
+      state = motion.state; ids.motion = motion.clipId;
+      const adjustment = addClip(state, {
+        trackId: trackOf('adjustment').id, kind: 'adjustment',
+        name: 'تعديل', startFrame: 0, sourceIn: 0, sourceOut: 150,
+      });
+      state = adjustment.state; ids.adjustment = adjustment.clipId;
+      const caption = addClip(state, {
+        trackId: trackOf('caption').id, kind: 'caption', name: 'كابشن',
+        startFrame: 0, sourceIn: 0, sourceOut: 150, text: 'نص الترجمة',
+      });
+      state = caption.state; ids.caption = caption.clipId;
+      validateProject(JSON.parse(JSON.stringify(state.project)));
+      store.load(state);
+      selectedAssetId = null;
+      setPlayhead(10);
+      selectAndReveal59([ids.video!]);
+      render();
+      return { ids, assetCount: assets.length };
+    },
+    select60(id: string): void {
+      selectAndReveal59([id]);
+      render();
+    },
+    clip60(id: string): unknown {
+      const found = findClip(seq(), id);
+      return found ? JSON.parse(JSON.stringify(found.clip)) : null;
+    },
     /** 5.9 actual-UI verification: project settings, bulk edit,
      *  transform handles, direct text edit, library drops, blending
      *  options. Driven by main when YOUS_59_DIR is set; leaves a
