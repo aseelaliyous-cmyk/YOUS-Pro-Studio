@@ -17,6 +17,10 @@ import {
   type MotionPreset61,
 } from './motion61.js';
 export type { MotionPreset61 };
+import {
+  validateTileComposer, type TileComposer,
+} from './tiles.js';
+export type { TileComposer };
 export type { EngineSettings60 };
 
 export class PreferencesError extends Error {}
@@ -140,6 +144,14 @@ export interface Preferences {
   effectPresets61: EffectPreset61[];
   /** 6.1 saved custom motion presets (missing in older files = []). */
   motionPresets61: MotionPreset61[];
+  /** Advanced Tile Composer personal layout templates (missing = []). */
+  tileTemplates: TileTemplatePref[];
+}
+
+/** A named tile layout saved by the user, reusable across projects. */
+export interface TileTemplatePref {
+  name: string;
+  composer: TileComposer;
 }
 
 export const PREF_LIMITS = {
@@ -159,6 +171,8 @@ export const PREF_LIMITS = {
   maxEffectPresetNameLength: 40,
   maxMotionPresets61: MOTION_PRESET_LIMITS61.maxPresets,
   maxMotionPresetNameLength: MOTION_PRESET_LIMITS61.maxNameLength,
+  maxTileTemplates: 32,
+  maxTileTemplateNameLength: 40,
   maxWorkspaceNameLength: 40,
   maxShortcutOverrides: 128,
 } as const;
@@ -244,6 +258,7 @@ export function defaultPreferences(): Preferences {
     curvePresets61: [],
     effectPresets61: [],
     motionPresets61: [],
+    tileTemplates: [],
   };
 }
 
@@ -683,6 +698,86 @@ export function deleteMotionPreset61(prefs: Preferences, name: string): Preferen
   return next;
 }
 
+export function validateTileTemplates(input: unknown): TileTemplatePref[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > PREF_LIMITS.maxTileTemplates) {
+    throw new PreferencesError('preferences.tileTemplates قائمة كبيرة أو غير صالحة');
+  }
+  if (JSON.stringify(input).length > 512 * 1024) {
+    throw new PreferencesError('preferences.tileTemplates أكبر من الحد المسموح');
+  }
+  const out: TileTemplatePref[] = [];
+  const seen = new Set<string>();
+  input.forEach((entry, i) => {
+    const where = `preferences.tileTemplates[${i}]`;
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new PreferencesError(`${where} غير صالح`);
+    }
+    const rec = entry as Record<string, unknown>;
+    const keys = Object.keys(rec);
+    if (keys.length !== 2 || !keys.includes('name') || !keys.includes('composer')) {
+      throw new PreferencesError(`${where} مفاتيح غير صالحة`);
+    }
+    if (typeof rec.name !== 'string') {
+      throw new PreferencesError(`${where}.name غير صالح`);
+    }
+    const name = rec.name.trim();
+    if (name.length === 0 || name.length > PREF_LIMITS.maxTileTemplateNameLength
+      || CONTROL_OR_BIDI.test(name)) {
+      throw new PreferencesError(`${where}.name غير صالح`);
+    }
+    const folded = name.toLocaleLowerCase();
+    if (seen.has(folded)) {
+      throw new PreferencesError(`اسم قالب بلاطات مكرر: ${name}`);
+    }
+    seen.add(folded);
+    let composer: TileComposer;
+    try {
+      composer = validateTileComposer(rec.composer, `${where}.composer`);
+    } catch (e) {
+      throw new PreferencesError(e instanceof Error ? e.message : `${where}.composer غير صالح`);
+    }
+    out.push({ name, composer });
+  });
+  return out;
+}
+
+/** Save (or replace by name) a personal tile template; new preferences. */
+export function saveTileTemplate(
+  prefs: Preferences, name: string, composer: TileComposer,
+): Preferences {
+  const trimmed = name.trim();
+  if (trimmed.length === 0
+    || trimmed.length > PREF_LIMITS.maxTileTemplateNameLength
+    || CONTROL_OR_BIDI.test(trimmed)) {
+    throw new PreferencesError('اسم قالب البلاطات غير صالح');
+  }
+  const next = clonePreferences(prefs);
+  const existing = next.tileTemplates.findIndex(
+    (t) => t.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase());
+  const entry: TileTemplatePref = {
+    name: trimmed, composer: validateTileComposer(clone(composer)),
+  };
+  if (existing >= 0) next.tileTemplates[existing] = entry;
+  else {
+    if (next.tileTemplates.length >= PREF_LIMITS.maxTileTemplates) {
+      throw new PreferencesError(
+        `الحد الأقصى ${PREF_LIMITS.maxTileTemplates} قالب بلاطات محفوظاً`);
+    }
+    next.tileTemplates.push(entry);
+  }
+  next.tileTemplates = validateTileTemplates(next.tileTemplates);
+  return next;
+}
+
+export function deleteTileTemplate(
+  prefs: Preferences, name: string,
+): Preferences {
+  const next = clonePreferences(prefs);
+  next.tileTemplates = next.tileTemplates.filter((t) => t.name !== name);
+  return next;
+}
+
 export function validatePreferences(
   input: unknown, opts: ValidatePreferencesOptions = {},
 ): Preferences {
@@ -696,6 +791,7 @@ export function validatePreferences(
     ...('curvePresets61' in obj ? ['curvePresets61'] : []),
     ...('effectPresets61' in obj ? ['effectPresets61'] : []),
     ...('motionPresets61' in obj ? ['motionPresets61'] : []),
+    ...('tileTemplates' in obj ? ['tileTemplates'] : []),
   ], 'preferences');
   const uiState = validateUiState58(obj.uiState);
   const engineResult = validateEngineSettings60(obj.engine60 ?? {});
@@ -801,6 +897,7 @@ export function validatePreferences(
     curvePresets61: validateCurvePresets61(obj.curvePresets61),
     effectPresets61: validateEffectPresets61(obj.effectPresets61),
     motionPresets61: validateMotionPresets61(obj.motionPresets61),
+    tileTemplates: validateTileTemplates(obj.tileTemplates),
   };
 }
 

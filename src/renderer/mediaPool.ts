@@ -34,7 +34,12 @@ export interface PoolEntry {
   fxNodes: AudioNode[];
 }
 
-const MAX_ENTRIES = 12;
+// 32 decoders: a 4x4 tile composer needs 16 simultaneous video
+// elements and a 25-tile composer 25 (each tile is its own layer
+// key, so the same asset at different offsets decodes separately).
+// Beyond the cap the least-recently-used entry is evicted, so very
+// large composers can still thrash on low-memory machines.
+const MAX_ENTRIES = 32;
 
 export class MediaPool {
   private entries = new Map<string, PoolEntry>();

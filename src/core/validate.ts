@@ -25,6 +25,7 @@ import {
 } from './content52.js';
 import { validateBlurBrushMask52, validateVectorShape52 } from './gaps52.js';
 import { normalizeMotionBlur61, validateMotionBlur61 } from './motion61.js';
+import { validateTileComposer } from './tiles.js';
 
 export class ValidationError extends Error {
   readonly code = 'VALIDATION';
@@ -682,8 +683,8 @@ function validateClipMask(v: unknown, path: string): ClipMask {
 }
 
 function validateClip(v: unknown, path: string, trackId: string): Clip {
-  const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle', 'motionBlur']);
-  const kind = oneOf(o.kind, `${path}.kind`, ['media', 'sequence', 'adjustment', 'caption', 'text', 'shape', 'background', 'motion', 'vfx', 'vector', 'particles'] as const);
+  const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle', 'motionBlur', 'tileComposer']);
+  const kind = oneOf(o.kind, `${path}.kind`, ['media', 'sequence', 'adjustment', 'caption', 'text', 'shape', 'background', 'motion', 'vfx', 'vector', 'particles', 'tiles'] as const);
   const clipTrackId = uuid(o.trackId, `${path}.trackId`);
   if (clipTrackId !== trackId) fail(`${path}.trackId`, 'does not match containing track');
   const mediaId = opt(o.mediaId, () => uuid(o.mediaId, `${path}.mediaId`));
@@ -708,6 +709,8 @@ function validateClip(v: unknown, path: string, trackId: string): Clip {
   if (kind === 'particles' && o.particles52 === undefined) fail(path, 'particles clip requires particles52');
   if (kind !== 'particles' && o.particles52 !== undefined) fail(path, 'particles52 only allowed on particles clips');
   if (kind !== 'adjustment' && o.cinematic52 !== undefined) fail(path, 'cinematic52 only allowed on adjustment clips');
+  if (kind === 'tiles' && o.tileComposer === undefined) fail(path, 'tiles clip requires tileComposer');
+  if (kind !== 'tiles' && o.tileComposer !== undefined) fail(path, 'tileComposer only allowed on tiles clips');
   const sourceIn = int(o.sourceIn, `${path}.sourceIn`, 0, 100_000_000);
   const sourceOut = int(o.sourceOut, `${path}.sourceOut`, 1, 100_000_001);
   if (sourceOut <= sourceIn) fail(path, 'sourceOut must be > sourceIn');
@@ -837,6 +840,13 @@ function validateClip(v: unknown, path: string, trackId: string): Clip {
   }
   if (o.cinematic52 !== undefined) {
     clip.cinematic52 = validateCinematic52(o.cinematic52, `${path}.cinematic52`);
+  }
+  if (o.tileComposer !== undefined) {
+    try {
+      clip.tileComposer = validateTileComposer(o.tileComposer, `${path}.tileComposer`);
+    } catch (e) {
+      fail(`${path}.tileComposer`, e instanceof Error ? e.message : 'invalid tile composer');
+    }
   }
   return clip;
 }
@@ -1031,8 +1041,15 @@ function validateProjectCurrent(v: unknown): Project {
         if ((t.kind === 'video' || t.kind === 'audio') && (c.kind === 'adjustment' || c.kind === 'caption')) {
           fail('project', `clip ${c.id} kind ${c.kind} not allowed on ${t.kind} track`);
         }
-        if (t.kind !== 'video' && (c.kind === 'text' || c.kind === 'shape' || c.kind === 'background' || c.kind === 'motion' || c.kind === 'vfx' || c.kind === 'vector' || c.kind === 'particles')) {
+        if (t.kind !== 'video' && (c.kind === 'text' || c.kind === 'shape' || c.kind === 'background' || c.kind === 'motion' || c.kind === 'vfx' || c.kind === 'vector' || c.kind === 'particles' || c.kind === 'tiles')) {
           fail('project', `clip ${c.id} kind ${c.kind} only allowed on video tracks`);
+        }
+        if (c.tileComposer) {
+          for (const tile of c.tileComposer.tiles) {
+            if (tile.content.type === 'media' && !assetIds.has(tile.content.mediaId)) {
+              fail('project', `tile ${tile.id} references missing media ${tile.content.mediaId}`);
+            }
+          }
         }
         if (c.mediaId) {
           const asset = mediaPool.find((a) => a.id === c.mediaId)!;

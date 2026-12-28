@@ -1807,6 +1807,91 @@ async function runSmoke(win: BrowserWindow): Promise<void> {
       app.exit(ok && report62.ok === true && consoleErrors.length === 0 ? 0 : 1);
       return;
     }
+
+    if (process.env.YOUS_TILES_DIR) {
+      // Advanced Tile Composer: nine staged fixture videos (generated
+      // locally, labelled tile-fixture-*) -> renderer builds a 3x3
+      // composer, drags a shared edge, exports 1080p MP4 through the
+      // real path (destination fixed by GOLDEN_DIR in main, as golden).
+      const dirTiles = process.env.YOUS_TILES_DIR;
+      await fs.mkdir(dirTiles, { recursive: true });
+      const colors = ['red', 'orange', 'yellow', 'green', 'cyan',
+        'blue', 'purple', 'magenta', 'white'];
+      const tileAssets = [];
+      for (let i = 0; i < 9; i++) {
+        const file = path.join(dirTiles, `tile-fixture-${i + 1}.mp4`);
+        const gen = spawnSync(ffmpegPath(), [
+          '-y', '-f', 'lavfi',
+          '-i', `color=c=${colors[i]}:size=320x180:rate=30:duration=4`,
+          '-f', 'lavfi', '-i', `sine=frequency=${220 + i * 40}:duration=4`,
+          '-vf', "drawbox=x='mod(t*120\\,260)':y=70:w=40:h=40:color=black@0.55:t=fill",
+          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+          '-shortest', file,
+        ], { encoding: 'utf8' });
+        if (gen.status !== 0) {
+          throw new Error(`tile fixture ${i} failed: ${gen.stderr?.slice(0, 300)}`);
+        }
+        const asset = await inspectMediaFile(file, { ffprobePath: ffprobePath() });
+        tileAssets.push(registry.register(asset));
+      }
+      const reportTiles = await win.webContents.executeJavaScript(
+        `window.__yousTest.stageTiles(${JSON.stringify(tileAssets)})`,
+      ) as Record<string, unknown>;
+      await win.webContents.executeJavaScript(
+        'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+      win.webContents.invalidate();
+      win.hide();
+      await new Promise((r) => setTimeout(r, 150));
+      win.show();
+      win.focus();
+      await new Promise((r) => setTimeout(r, 500));
+      const shotTiles = await win.webContents.capturePage();
+      await fs.writeFile(path.join(dirTiles, 'stage-tiles.png'), shotTiles.toPNG());
+      // Probe the export and sample the nine tile centres at t=1.5s.
+      const exportPath = path.join(GOLDEN_DIR || dirTiles, 'export.mp4');
+      const probeRaw = spawnSync(ffprobePath(), [
+        '-v', 'error', '-print_format', 'json', '-show_format',
+        '-show_streams', '--', exportPath,
+      ], { encoding: 'utf8' });
+      const probe = probeRaw.status === 0
+        ? JSON.parse(probeRaw.stdout) as Record<string, unknown> : null;
+      const streams = (probe?.streams ?? []) as Record<string, unknown>[];
+      const frameRaw = spawnSync(ffmpegPath(), [
+        '-v', 'error', '-ss', '1.5', '-i', exportPath,
+        '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+      ], { maxBuffer: 64 * 1024 * 1024 });
+      const centres: number[][] = [];
+      if (frameRaw.status === 0 && frameRaw.stdout.length >= 1920 * 1080 * 3) {
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 3; c++) {
+            const x = Math.floor((c + 0.5) / 3 * 1920);
+            const y = Math.floor((r + 0.5) / 3 * 1080);
+            const idx = (y * 1920 + x) * 3;
+            centres.push([frameRaw.stdout[idx]!, frameRaw.stdout[idx + 1]!,
+              frameRaw.stdout[idx + 2]!]);
+          }
+        }
+      }
+      const distinctCentres = new Set(
+        centres.map((px) => px.map((v) => Math.round(v / 32)).join(','))).size;
+      const video = streams.find((st) => st.codec_type === 'video');
+      const tilesOk = reportTiles.ok === true && consoleErrors.length === 0
+        && video?.width === 1920 && video?.height === 1080
+        && streams.some((st) => st.codec_type === 'audio')
+        && centres.length === 9 && distinctCentres >= 7;
+      console.log(`YOUS_TILES ${JSON.stringify({
+        ...reportTiles, ok: tilesOk, consoleErrors,
+        exportCentres: centres, distinctCentres,
+        streams: streams.map((st) => ({
+          type: st.codec_type, codec: st.codec_name,
+          width: st.width, height: st.height,
+          duration: st.duration,
+        })),
+        formatDuration: (probe?.format as Record<string, unknown> | undefined)?.duration,
+      })}`);
+      app.exit(ok && tilesOk ? 0 : 1);
+      return;
+    }
     if (GOLDEN_DIR) {
       const golden = await runGolden(win);
       console.log(`YOUS_GOLDEN ${JSON.stringify(golden)}`);

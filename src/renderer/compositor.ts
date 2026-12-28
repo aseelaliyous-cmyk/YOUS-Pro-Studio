@@ -44,6 +44,7 @@ import {
   MOTION_BLUR_LIMITS61, pickMotionBlurVariants61,
 } from '../core/motion61.js';
 import { classifyRenderer53, type GpuKind53 } from '../core/engine53.js';
+import { tileContentDraw } from '../core/tiles.js';
 
 export type SourceProvider = (layer: SceneLayer) => TexImageSource | null;
 export type CompositorMode = 'webgl2' | 'canvas2d';
@@ -1253,6 +1254,129 @@ export class Compositor {
    *  With mbScale set, draws a premultiplied motion-blur sample scaled
    *  by mbScale (= 1/sampleCount) instead of compositing over dst.
    *  Returns true when the source is missing. */
+  private tileCanvas: HTMLCanvasElement | null = null;
+
+  /**
+   * Advanced Tile Composer raster: one tile painted in its local space
+   * (shadow, background, content fitted/cropped/rotated inside the
+   * rounded rect, border on top) at display resolution. The raster then
+   * flows through the generic layer draw, so Canvas2D, WebGL2, preview
+   * and export share identical tile semantics. Returns the raster plus
+   * the sequence-px box the generic draw should use (tile + symmetric
+   * shadow/border pad, transform scale folded in).
+   */
+  private tileRaster(
+    scene: SceneEvaluation, layer: SceneLayer,
+    src: TexImageSource | null,
+  ): { canvas: HTMLCanvasElement; boxW: number; boxH: number } {
+    const geo = layer.tile!;
+    const ratioX = this.width / Math.max(1, scene.width);
+    const ratioY = this.height / Math.max(1, scene.height);
+    const ratio = (ratioX + ratioY) / 2;
+    const scale = Math.max(0.01, layer.transform.scale);
+    const tileW = Math.max(2, (layer.box?.width ?? scene.width) * scale * ratioX);
+    const tileH = Math.max(2, (layer.box?.height ?? scene.height) * scale * ratioY);
+    const borderW = geo.border.widthPx * ratio;
+    const shadow = geo.shadow;
+    const pad = Math.ceil(Math.max(
+      borderW,
+      shadow.enabled
+        ? (shadow.blurPx + Math.max(Math.abs(shadow.offsetXPx),
+          Math.abs(shadow.offsetYPx))) * ratio
+        : 0,
+    )) + 2;
+    if (!this.tileCanvas) this.tileCanvas = document.createElement('canvas');
+    const c = this.tileCanvas;
+    c.width = Math.min(4096, Math.ceil(tileW + pad * 2));
+    c.height = Math.min(4096, Math.ceil(tileH + pad * 2));
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, c.width, c.height);
+    const radius = Math.min(geo.radiusPx * ratio, tileW / 2, tileH / 2);
+    const rounded = (inset: number): void => {
+      ctx.beginPath();
+      ctx.roundRect(pad + inset, pad + inset,
+        tileW - inset * 2, tileH - inset * 2,
+        Math.max(0, radius - inset));
+    };
+    if (shadow.enabled && shadow.opacity > 0) {
+      const [sr, sg, sb] = parseHexColor59(shadow.color);
+      ctx.save();
+      ctx.shadowColor = `rgba(${sr},${sg},${sb},${shadow.opacity})`;
+      ctx.shadowBlur = shadow.blurPx * ratio;
+      ctx.shadowOffsetX = shadow.offsetXPx * ratio;
+      ctx.shadowOffsetY = shadow.offsetYPx * ratio;
+      ctx.fillStyle = '#000000';
+      rounded(0);
+      ctx.fill();
+      ctx.restore();
+      // Clear the interior so only the cast shadow outside remains;
+      // background/content/border paint the interior next.
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      rounded(0);
+      ctx.fill();
+      ctx.restore();
+    }
+    if (geo.backgroundOpacity > 0) {
+      ctx.save();
+      ctx.globalAlpha = geo.backgroundOpacity;
+      ctx.fillStyle = geo.backgroundColor;
+      rounded(0);
+      ctx.fill();
+      ctx.restore();
+    }
+    if (src && geo.contentType !== 'empty') {
+      const dims = sourceDims(src);
+      if (dims.w > 0 && dims.h > 0) {
+        const draw = tileContentDraw(tileW, tileH, dims.w, dims.h, geo.transform);
+        ctx.save();
+        rounded(0);
+        ctx.clip();
+        ctx.translate(pad + tileW / 2, pad + tileH / 2);
+        if (geo.transform.rotationDeg) {
+          ctx.rotate((geo.transform.rotationDeg * Math.PI) / 180);
+        }
+        ctx.drawImage(src as CanvasImageSource,
+          draw.sx, draw.sy, draw.sw, draw.sh,
+          draw.dx - tileW / 2, draw.dy - tileH / 2, draw.dw, draw.dh);
+        ctx.restore();
+      }
+    }
+    if (borderW > 0.05 && geo.border.opacity > 0) {
+      ctx.save();
+      ctx.globalAlpha = geo.border.opacity;
+      ctx.strokeStyle = geo.border.color;
+      ctx.lineWidth = borderW;
+      rounded(borderW / 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    return {
+      canvas: c,
+      boxW: c.width / Math.max(0.01, ratioX),
+      boxH: c.height / Math.max(0.01, ratioY),
+    };
+  }
+
+  /** Layer copy for the generic draw after tile rasterization: box and
+   *  scale folded into the raster, grade/effects already applied to the
+   *  content source on CPU so they must not run again. */
+  private tileLayerCopy(
+    layer: SceneLayer, boxW: number, boxH: number,
+  ): SceneLayer {
+    return {
+      ...layer,
+      box: { width: boxW, height: boxH },
+      transform: {
+        ...layer.transform, scale: 1, scaleX: 1, scaleY: 1,
+        anchorX: 0, anchorY: 0,
+      },
+      grade: undefined, effects: undefined,
+      blurPx: 0, rgbShiftPx: 0, blurBrush: undefined,
+      tile: undefined,
+    } as SceneLayer;
+  }
+
   private drawLayerGl(
     scene: SceneEvaluation, layer: SceneLayer, source: SourceProvider,
     opts: RenderOptions, mbScale: number | null,
@@ -1263,20 +1387,48 @@ export class Compositor {
     const src = layer.kind === 'caption' ? this.captionSource(layer)
       : isGeneratedLayer(layer) ? generatedSource(layer, w / scene.width)
       : source(layer);
-    if (!src) return true;
-    const dims = sourceDims(src);
-    if (dims.w === 0 || dims.h === 0) return true;
-    const rect = layer.kind === 'caption'
+    if (!src && !layer.tile) return true;
+    const dims = src ? sourceDims(src) : { w: 0, h: 0 };
+    if (!layer.tile && (dims.w === 0 || dims.h === 0)) return true;
+    let uploadSrc: TexImageSource | null = src;
+    let drawLayer: SceneLayer = layer;
+    if (layer.tile) {
+      // Tile content: grade/effects/brush run on CPU over the source
+      // (same reference as Canvas2D), then the tile raster clips it.
+      let contentSrc: TexImageSource | null = src;
+      if (contentSrc && dims.w > 0 && dims.h > 0) {
+        if (layer.blurBrush && layer.blurBrush.strokes.length) {
+          contentSrc = this.brushSource2d(contentSrc, dims.w, dims.h, layer);
+        } else if ((layer.effects && !isIdentityClipEffects(layer.effects))
+          || (layer.blurPx ?? 0) > 0.05 || (layer.rgbShiftPx ?? 0) > 0.01) {
+          contentSrc = this.effectsSource2d(contentSrc, dims.w, dims.h, layer);
+        }
+        if (layer.kind === 'media' && layer.grade && layer.grade.enabled
+          && opts.bypassGradeClipId !== layer.tile.composerClipId
+          && !isIdentityGrade(layer.grade)) {
+          const cd = sourceDims(contentSrc);
+          contentSrc = this.gradeSource2d(contentSrc, cd.w || dims.w,
+            cd.h || dims.h, layer.grade,
+            opts.alphaPreviewClipId === layer.tile.composerClipId);
+        }
+      }
+      const raster = this.tileRaster(scene, layer, contentSrc);
+      uploadSrc = raster.canvas;
+      drawLayer = this.tileLayerCopy(layer, raster.boxW, raster.boxH);
+    }
+    if (!uploadSrc) return true;
+    const upDims0 = sourceDims(uploadSrc);
+    const rect = drawLayer.kind === 'caption'
       ? { cx: w / 2, cy: h / 2, halfW: w / 2, halfH: h / 2, rotation: 0 }
-      : layerRect(scene, layer, w, h, dims.w, dims.h);
-    let uploadSrc: TexImageSource = src;
+      : layerRect(scene, drawLayer, w, h, upDims0.w, upDims0.h);
+    layer = drawLayer;
     // 6.1: a custom effectOrder cannot be honoured by the single-pass
     // shader, so the layer goes through the exact CPU pipeline (same
     // as Canvas2D) and the shader effects are switched off for it.
     const cpuOrder61 = layer.kind !== 'caption' && layer.effects
       && !isIdentityClipEffects(layer.effects)
       && hasCustomEffectOrder61(layer.effects);
-    if (cpuOrder61) {
+    if (cpuOrder61 && src) {
       uploadSrc = this.effectsSource2d(src, dims.w, dims.h, layer);
     }
     if (layer.kind !== 'caption' && isActiveLayerStyle59(layer.layerStyle)) {
@@ -1542,33 +1694,41 @@ export class Compositor {
     const src = layer.kind === 'caption' ? this.captionSource(layer)
       : isGeneratedLayer(layer) ? generatedSource(layer, w / scene.width)
       : source(layer);
-    if (!src) return true;
-    const dims = sourceDims(src);
-    if (dims.w === 0 || dims.h === 0) return true;
-    let drawSrc: TexImageSource = src;
-    if (layer.blurBrush && layer.blurBrush.strokes.length) {
+    if (!src && !layer.tile) return true;
+    const dims = src ? sourceDims(src) : { w: 0, h: 0 };
+    if (!layer.tile && (dims.w === 0 || dims.h === 0)) return true;
+    let drawSrc: TexImageSource | null = src;
+    if (src && layer.blurBrush && layer.blurBrush.strokes.length) {
       drawSrc = this.brushSource2d(src, dims.w, dims.h, layer);
-    } else if (layer.effects && !isIdentityClipEffects(layer.effects)) {
+    } else if (src && layer.effects && !isIdentityClipEffects(layer.effects)) {
       drawSrc = this.effectsSource2d(src, dims.w, dims.h, layer);
-    } else if ((layer.blurPx ?? 0) > 0.05 || (layer.rgbShiftPx ?? 0) > 0.01) {
+    } else if (src && ((layer.blurPx ?? 0) > 0.05 || (layer.rgbShiftPx ?? 0) > 0.01)) {
       drawSrc = this.effectsSource2d(src, dims.w, dims.h, layer);
     }
-    if (layer.kind === 'media' && layer.grade && layer.grade.enabled
-      && opts.bypassGradeClipId !== layer.clipId && !isIdentityGrade(layer.grade)) {
+    if (drawSrc && layer.kind === 'media' && layer.grade && layer.grade.enabled
+      && opts.bypassGradeClipId !== (layer.tile?.composerClipId ?? layer.clipId)
+      && !isIdentityGrade(layer.grade)) {
       // 6.2 fix: grade the effects/brush output, not the raw source.
       // Grading `src` silently discarded clip effects on Canvas2D
       // whenever a grade was also present (WebGL2 applies both).
       const drawDims = sourceDims(drawSrc);
       drawSrc = this.gradeSource2d(drawSrc, drawDims.w || dims.w,
         drawDims.h || dims.h, layer.grade,
-        opts.alphaPreviewClipId === layer.clipId);
+        opts.alphaPreviewClipId === (layer.tile?.composerClipId ?? layer.clipId));
     }
+    if (layer.tile) {
+      const raster = this.tileRaster(scene, layer, drawSrc);
+      drawSrc = raster.canvas;
+      layer = this.tileLayerCopy(layer, raster.boxW, raster.boxH);
+    }
+    if (!drawSrc) return true;
+    const drawDims2 = sourceDims(drawSrc);
     const rect = layer.kind === 'caption'
       ? { cx: w / 2, cy: h / 2, halfW: w / 2, halfH: h / 2, rotation: 0 }
-      : layerRect(scene, layer, w, h, dims.w, dims.h);
+      : layerRect(scene, layer, w, h, drawDims2.w, drawDims2.h);
     if (layer.kind !== 'caption' && isActiveLayerStyle59(layer.layerStyle)) {
       const styled = this.styledSource59(
-        drawSrc, dims.w, dims.h, layer, rect, h / scene.height);
+        drawSrc, drawDims2.w, drawDims2.h, layer, rect, h / scene.height);
       drawSrc = styled.canvas;
       rect.halfW *= styled.growX;
       rect.halfH *= styled.growY;

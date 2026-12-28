@@ -59,6 +59,10 @@ import type { BlurBrushMask52, VectorShape52 } from './gaps52.js';
 import {
   MOTION_BLUR_LIMITS61, isMotionBlurActive61, motionBlurOffsets61,
 } from './motion61.js';
+import {
+  evaluateTile, tileSourceFrame, tileStyleOf,
+  type TileLayerGeometry,
+} from './tiles.js';
 
 /** 6.1 temporal motion blur attached to a layer: the same layer
  *  re-evaluated at sub-frame offsets around the frame (null where the
@@ -126,6 +130,10 @@ interface SceneLayerBase {
   progress?: number;
   /** 6.1 temporal motion blur variants (visual layers only). */
   motionBlur?: SceneMotionBlur61;
+  /** Advanced Tile Composer geometry when this layer is one tile of a
+   *  'tiles' clip. The compositor paints content clipped to the rounded
+   *  tile rect with border/shadow/background from this geometry. */
+  tile?: TileLayerGeometry;
 }
 
 export interface MediaSceneLayer extends SceneLayerBase {
@@ -892,6 +900,175 @@ function evaluateSceneInternal(
         visit(inner, innerFrameAt(clip, current, inner, atFrame), childCtx);
         return;
       }
+      if (clip.kind === 'tiles' && clip.tileComposer) {
+        const composer = clip.tileComposer;
+        const clipDuration = clipDurationFrames(clip);
+        if (visual && track.kind === 'video'
+          && composer.backgroundOpacity > 0) {
+          layers.push({
+            ...base, clipId: `${clip.id}:tilebg`, name: `${clip.name} · خلفية البلاطات`,
+            opacity: base.opacity * composer.backgroundOpacity,
+            box: { width: current.width, height: current.height },
+            kind: 'solid', color: composer.backgroundColor,
+            mask: undefined, freeMask: undefined, effects: undefined,
+            layerStyle: undefined, blurBrush: undefined,
+          });
+        }
+        const sortedTiles = [...composer.tiles].sort((a, b) => a.z - b.z);
+        for (const tile of sortedTiles) {
+          const evaluated = evaluateTile(composer, tile, localFrame);
+          if (!evaluated.visible) continue;
+          const tileLocal = localFrame - tile.startOffsetFrames;
+          const style = tileStyleOf(composer, tile);
+          const geoScale = base.transform.scale * evaluated.scale;
+          const geometry: TileLayerGeometry = {
+            composerClipId: clip.id, tileId: tile.id,
+            contentType: tile.content.type,
+            border: { ...style.border, widthPx: style.border.widthPx * geoScale },
+            radiusPx: style.radiusPx * geoScale,
+            shadow: {
+              ...style.shadow,
+              blurPx: style.shadow.blurPx * geoScale,
+              offsetXPx: style.shadow.offsetXPx * geoScale,
+              offsetYPx: style.shadow.offsetYPx * geoScale,
+            },
+            backgroundColor: style.backgroundColor,
+            backgroundOpacity: style.backgroundOpacity,
+            transform: evaluated.contentTransform ?? {
+              fit: 'cover', scale: 1, offsetX: 0, offsetY: 0,
+              rotationDeg: 0, crop: { x: 0, y: 0, w: 1, h: 1 },
+            },
+          };
+          const box = {
+            width: Math.max(1, evaluated.rect.w * current.width),
+            height: Math.max(1, evaluated.rect.h * current.height),
+          };
+          const tileBase: SceneLayerBase = {
+            ...base,
+            clipId: `${clip.id}:${tile.id}`,
+            name: `${clip.name} · ${tile.name}`,
+            transform: composeTransform(base.transform, {
+              x: (evaluated.rect.x + evaluated.rect.w / 2 - 0.5) * current.width,
+              y: (evaluated.rect.y + evaluated.rect.h / 2 - 0.5) * current.height,
+              scale: evaluated.scale, rotation: evaluated.rotationDeg,
+              anchorX: 0, anchorY: 0,
+            }),
+            opacity: base.opacity * evaluated.opacity,
+            box, tile: geometry,
+            progress: clamp(tileLocal / Math.max(1,
+              (tile.durationFrames ?? clipDuration) - 1), 0, 1),
+          };
+          const contributesVisual = visual && track.kind === 'video'
+            && evaluated.opacity > 0;
+          const content = tile.content;
+          if (content.type === 'media') {
+            const asset = assets.get(content.mediaId);
+            if (!asset) {
+              warn(`البلاطة «${tile.name}» تشير إلى أصل مفقود — تظهر فارغة`);
+              if (contributesVisual) {
+                layers.push({
+                  ...tileBase, kind: 'solid', color: style.backgroundColor,
+                });
+              }
+              continue;
+            }
+            const hasAudio = assetHasAudio(asset);
+            const assetDurationFrames = asset.probe.durationSec
+              ? asset.probe.durationSec * fpsValue(current.fps) : null;
+            const srcFrame = tileSourceFrame(content, tileLocal, assetDurationFrames);
+            if (contributesVisual) {
+              if (asset.kind === 'audio') {
+                layers.push({
+                  ...tileBase, kind: 'solid', color: style.backgroundColor,
+                  sourceFrame: srcFrame,
+                  sourceTimeSec: srcFrame / fpsValue(current.fps),
+                  speed: ctx.speed * content.speed,
+                });
+              } else {
+                layers.push({
+                  ...tileBase, kind: 'media', assetId: asset.id,
+                  assetKind: asset.kind, assetState: asset.state, hasAudio,
+                  sourceFrame: srcFrame,
+                  sourceTimeSec: srcFrame / fpsValue(current.fps),
+                  speed: ctx.speed * content.speed,
+                });
+              }
+            }
+            const contributesAudio = mods.allowTransition && ctx.audioEnabled
+              && (track.kind === 'video' || track.kind === 'audio')
+              && !track.muted && !clip.muted && !clip.frozen && !content.muted
+              && hasAudio && (!anySolo || track.audioMix.solo);
+            if (contributesAudio) {
+              const tileRemaining = Math.min(
+                clipDuration - localFrame,
+                (tile.durationFrames ?? clipDuration) - tileLocal);
+              let sourceSpan = Math.max(0, tileRemaining) * content.speed;
+              if (!content.loop && assetDurationFrames) {
+                sourceSpan = Math.min(sourceSpan,
+                  Math.max(0, assetDurationFrames - content.sourceInFrames));
+              }
+              audioLayers.push({
+                clipId: tileBase.clipId, trackId: track.id,
+                assetId: asset.id, assetState: asset.state,
+                startFrame: base.startFrame, endFrame: base.endFrame,
+                sourceInSec: content.sourceInFrames / fpsValue(current.fps),
+                sourceOutSec: (content.sourceInFrames + sourceSpan)
+                  / fpsValue(current.fps),
+                speed: ctx.speed * content.speed,
+                sourceTimeSec: srcFrame / fpsValue(current.fps),
+                effectiveSpeed: ctx.speed * content.speed,
+                gainDb: Math.max(-96, ctx.gainDb + animated.audio.gainDb
+                  + content.gainDb + fadeGainDb(animated.fadeFactor)),
+                pan: clamp(ctx.pan + animated.audio.pan + content.pan, -1, 1),
+                trackAudio: track.audioMix,
+                reverse: false,
+              });
+            }
+            if (contributesVisual || contributesAudio) {
+              const w = assetWarning(asset);
+              if (w) warn(w);
+            }
+            continue;
+          }
+          if (!contributesVisual) continue;
+          if (content.type === 'text') {
+            layers.push({
+              ...tileBase, kind: 'text', text: content.text,
+              textStyle: {
+                ...content.textStyle,
+                boxWidth: box.width, boxHeight: box.height,
+              },
+            });
+          } else if (content.type === 'color') {
+            if (content.color2) {
+              layers.push({
+                ...tileBase, kind: 'background',
+                background: {
+                  type: 'gradient', color1: content.color,
+                  color2: content.color2, angle: content.angleDeg ?? 0,
+                },
+              });
+            } else {
+              layers.push({ ...tileBase, kind: 'solid', color: content.color });
+            }
+          } else if (content.type === 'motion') {
+            layers.push({
+              ...tileBase, kind: 'motion',
+              motion: { ...content.motion, width: box.width, height: box.height },
+            });
+          } else if (content.type === 'background') {
+            layers.push({
+              ...tileBase, kind: 'background',
+              background: { ...content.background },
+            });
+          } else {
+            layers.push({
+              ...tileBase, kind: 'solid', color: style.backgroundColor,
+            });
+          }
+        }
+        return;
+      }
       // media clip
       const asset = clip.mediaId ? assets.get(clip.mediaId) : undefined;
       if (!asset) { warn(`المقطع «${clip.name}» يشير إلى أصل مفقود — تم تخطيه`); return; }
@@ -1073,6 +1250,82 @@ function collectRangeHits(
                 innerFrameAt(clip, current, inner, subEnd),
                 child,
               );
+            }
+          }
+          continue;
+        }
+        if (clip.kind === 'tiles' && clip.tileComposer) {
+          const clipDuration = clipDurationFrames(clip);
+          for (const tile of clip.tileComposer.tiles) {
+            if (tile.hidden || tile.content.type !== 'media') continue;
+            const content = tile.content;
+            const asset = assets.get(content.mediaId);
+            if (!asset) continue;
+            const visual = ctx.visualEnabled && track.kind === 'video' && !track.hidden;
+            const audio = ctx.audioEnabled
+              && (track.kind === 'video' || track.kind === 'audio')
+              && !track.muted && !clip.muted && !clip.frozen && !content.muted
+              && assetHasAudio(asset) && (!anySolo || track.audioMix.solo);
+            if (!visual && !audio) continue;
+            const tileStart = clip.startFrame + tile.startOffsetFrames;
+            const tileEnd = Math.min(clipEndFrame(clip),
+              tileStart + (tile.durationFrames ?? clipDuration));
+            const winStart = Math.max(tileStart, overlapStart);
+            const winEnd = Math.min(tileEnd, overlapEnd);
+            if (!(winEnd > winStart)) continue;
+            const assetDurationFrames = asset.probe.durationSec
+              ? asset.probe.durationSec * fpsValue(current.fps) : null;
+            const sourceSpanFrames = assetDurationFrames
+              ? Math.max(0, assetDurationFrames - content.sourceInFrames)
+              : null;
+            // Loop: one hit per iteration. No loop: a single hit
+            // clipped where the source runs out (last frame holds
+            // visually, audio ends), like a plain media clip.
+            const iterationFrames = sourceSpanFrames !== null
+              && sourceSpanFrames > 0
+              ? sourceSpanFrames / content.speed : Infinity;
+            // One hit per loop iteration (or a single hit otherwise);
+            // each synthetic clip re-bases sourceIn at its iteration.
+            let iterStart = tileStart;
+            for (let guard = 0; guard < 1000; guard++) {
+              const iterEnd = Math.min(tileEnd, iterStart + iterationFrames);
+              const hitStart = Math.max(iterStart, winStart);
+              const hitEnd = Math.min(iterEnd, winEnd);
+              if (hitEnd > hitStart) {
+                const intoIteration = hitStart - iterStart;
+                const synthetic: Clip = {
+                  ...clip, kind: 'media', mediaId: asset.id,
+                  id: `${clip.id}:${tile.id}`,
+                  startFrame: hitStart,
+                  sourceIn: Math.round(content.sourceInFrames
+                    + intoIteration * content.speed),
+                  sourceOut: Math.round(content.sourceInFrames
+                    + (hitEnd - iterStart) * content.speed),
+                  speed: content.speed, muted: false,
+                  audio: {
+                    gainDb: clip.audio.gainDb,
+                    pan: clamp(clip.audio.pan + content.pan, -1, 1),
+                  },
+                  keyframes: undefined, speedCurve: undefined,
+                  audioFx: undefined, tileComposer: undefined,
+                  fadeInFrames: Math.max(0,
+                    (clip.fadeInFrames ?? 0) - (hitStart - clip.startFrame)),
+                  fadeOutFrames: Math.max(0,
+                    (clip.fadeOutFrames ?? 0) - (clipEndFrame(clip) - hitEnd)),
+                };
+                if (synthetic.sourceOut > synthetic.sourceIn) {
+                  hits.push({
+                    clip: synthetic, track, seq: current, asset,
+                    overlapStart: hitStart, overlapEnd: hitEnd,
+                    map: ctx.map, speed: ctx.speed * content.speed,
+                    gainDb: ctx.gainDb + content.gainDb,
+                    pan: ctx.pan, visual, audio,
+                  });
+                }
+              }
+              if (!content.loop || !Number.isFinite(iterationFrames)
+                || iterEnd >= tileEnd) break;
+              iterStart = iterEnd;
             }
           }
           continue;

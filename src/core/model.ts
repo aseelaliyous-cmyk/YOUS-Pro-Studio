@@ -20,8 +20,14 @@ import type {
 } from './content52.js';
 import type { BlurBrushMask52, VectorShape52 } from './gaps52.js';
 import type { MotionBlurSettings61 } from './motion61.js';
+import type { TileComposer } from './tiles.js';
 
 export type { MotionBlurSettings61 } from './motion61.js';
+export type {
+  Tile, TileAnimation, TileAnimPreset, TileAnimProp, TileBorder,
+  TileComposer, TileContent, TileContentTransform, TileCrop, TileEasing,
+  TileFit, TileKeyframes, TileLayerGeometry, TileRect, TileShadow, TileStyle,
+} from './tiles.js';
 
 export type { Keyframe, KeyframeTrack, EasingType, BezierHandles, SpatialHandles } from './keyframes.js';
 export type { CaptionCue } from './captions.js';
@@ -55,7 +61,7 @@ export const APP_VERSION = '6.2.0';
 
 export interface Rational { num: number; den: number; }
 export type TrackKind = 'video' | 'audio' | 'adjustment' | 'caption';
-export type ClipKind = 'media' | 'sequence' | 'adjustment' | 'caption' | 'text' | 'shape' | 'background' | 'motion' | 'vfx' | 'vector' | 'particles';
+export type ClipKind = 'media' | 'sequence' | 'adjustment' | 'caption' | 'text' | 'shape' | 'background' | 'motion' | 'vfx' | 'vector' | 'particles' | 'tiles';
 export type AssetKind = 'video' | 'audio' | 'image';
 export type AssetState = 'online' | 'offline' | 'unsupported';
 
@@ -363,6 +369,10 @@ export interface Clip {
    *  Optional: absent = off, so older projects load and render
    *  unchanged with zero extra cost. */
   motionBlur?: MotionBlurSettings61;
+  /** Advanced Tile Composer (kind 'tiles'): independent tile objects
+   *  expanded by scene evaluation into per-tile layers. Optional field;
+   *  schema stays v8 and older projects load unchanged. */
+  tileComposer?: TileComposer;
 }
 
 export interface Track {
