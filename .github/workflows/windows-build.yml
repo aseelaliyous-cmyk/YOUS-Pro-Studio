@@ -1,4 +1,4 @@
-name: Windows build (6.0.1)
+name: Windows build (6.2.0)
 
 "on":
   workflow_dispatch:
@@ -31,7 +31,7 @@ jobs:
           fetch-depth: 0
 
       # Binary assets (137 shape PNGs, fonts, icons) cannot be uploaded
-      # through the text-only connector; they ship unchanged in the 6.0.1
+      # through the text-only connector; they ship unchanged in the 6.2.1
       # source zip on the old repository main. Download and restore them.
       - name: Restore binary assets from source zip
         shell: pwsh
@@ -81,7 +81,7 @@ jobs:
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: YOUS-PRO-Studio-6.0.1-windows-x64
+          name: YOUS-PRO-Studio-6.2.0-windows-x64
           path: |
             release/*.exe
             release/SHA256SUMS.txt
