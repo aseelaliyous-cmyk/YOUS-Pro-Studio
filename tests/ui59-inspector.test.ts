@@ -12,7 +12,9 @@ import {
 } from '../src/renderer/ui59-inspector.js';
 
 const root = join(__dirname, '..', '..');
-const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
+// Normalize CRLF: a Windows checkout may convert line endings, and the
+// wiring assertions below pin multi-line snippets with \n.
+const read = (rel: string) => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n');
 const main = read('src/renderer/main.ts');
 const css = read('src/renderer/styles.css');
 const layer59 = css.slice(css.indexOf('5.9 LAYER'));

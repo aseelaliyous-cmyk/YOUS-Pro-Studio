@@ -507,7 +507,7 @@ test('LUT browser lists real .cube files from disk and applies one', async () =>
     },
     // Real LUT shape: 3D size 2 needs 2^3*3 = 24 data values.
     loadLutFile: async (path) => ({
-      name: path.split('/').pop() ?? path, dimension: 3, size: 2,
+      name: path.split(/[\\/]/).pop() ?? path, dimension: 3, size: 2,
       data: Array.from({ length: 24 }, (_, i) => (i % 3) / 2), intensity: 1,
     }),
   });

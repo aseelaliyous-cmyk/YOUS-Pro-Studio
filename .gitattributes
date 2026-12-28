@@ -1,0 +1,12 @@
+# Keep text files LF on every platform: Windows checkouts converting to
+# CRLF broke wiring tests that pin multi-line source snippets, and the
+# build scripts/tooling all expect LF.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.woff2 binary
+*.zip binary
+*.exe binary
+*.bin binary
