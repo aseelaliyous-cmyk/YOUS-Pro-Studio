@@ -1,4 +1,4 @@
-# YOUS-PRO Studio 6.0.1 - Windows x64 release build.
+# YOUS-PRO Studio 6.2.0 - Windows x64 release build.
 #
 # Run from PowerShell on Windows (the project root may be anywhere):
 #   powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
