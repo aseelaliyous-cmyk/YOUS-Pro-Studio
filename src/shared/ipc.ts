@@ -34,6 +34,8 @@ export const CHANNELS = {
   snapshotSave: 'snapshot:save',
   // Phase 4: color LUT import, audio analysis, loudness, recording.
   lutImport: 'lut:import',
+  lutList: 'lut:list', // 6.2 managed LUT library (ids only, no paths)
+  lutLoad: 'lut:load',
   audioWaveform: 'audio:waveform',
   audioSpectrogram: 'audio:spectrogram', // 5.3
   audioSilence: 'audio:silence',
@@ -174,8 +176,9 @@ export interface ExportRequest {
   engineMode?: 'auto' | 'cpu-only' | 'gpu-preferred' | 'gpu-only';
   nativeEnhance?: 'none' | 'sharpen' | 'denoise';
   engineThreads?: number;
-  /** 6.1 declared sequence colour space for export tagging. */
-  colorSpace?: 'rec709' | 'srgb';
+  /** 6.1 declared sequence colour space; 6.2 pixels are converted to it
+   *  in the compositor before export, tags describe the real values. */
+  colorSpace?: 'rec709' | 'srgb' | 'gamma22';
 }
 
 export interface EngineInfo60 {
@@ -225,7 +228,14 @@ export interface ExportStartResult {
 }
 
 // ------------------------------------------------------------- phase 4
-export interface LutImportResult { canceled: boolean; lut?: LutData; fileName?: string; }
+export interface LutImportResult {
+  canceled: boolean; lut?: LutData; fileName?: string;
+  /** 6.2: id in the managed library after import copied it there. */
+  libraryId?: string;
+}
+/** 6.2 LUT library entry: opaque id + display name, never a path. */
+export interface LutLibraryEntry { id: string; name: string; sizeBytes: number; }
+export interface LutLoadResult { lut: LutData; fileName: string; id: string; }
 export interface WaveformResult { peaks: { min: number; max: number }[]; durationSec: number; }
 /** 5.3 spectrogram: columns × bins of dBFS values, computed in main. */
 export interface SpectrogramResult {
@@ -425,6 +435,8 @@ export interface YousDesktopApi {
   searchOpenverse(query: string): Promise<{ results: OpenverseItem[]; error?: string }>;
   importOpenverse(item: OpenverseItem): Promise<ImportResult>;
   importLut(): Promise<LutImportResult>;
+  listLuts(): Promise<LutLibraryEntry[]>;
+  loadLut(id: string): Promise<LutLoadResult>;
   audioWaveform(assetId: string, buckets: number): Promise<WaveformResult>;
   audioSpectrogram(assetId: string): Promise<SpectrogramResult>;
   audioSilence(assetId: string, thresholdDb: number, minDurationSec: number): Promise<SilenceRegion[]>;

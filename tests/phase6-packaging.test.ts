@@ -20,8 +20,8 @@ const ROOT = projectRoot();
 const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const build = pkg.build ?? {};
 
-test('package identity is the 6.1.0 release', () => {
-  assert.equal(pkg.version, '6.1.0');
+test('package identity is the 6.2.0 release', () => {
+  assert.equal(pkg.version, '6.2.0');
   assert.equal(pkg.productName, 'YOUS-PRO Studio');
   assert.equal(pkg.main, 'dist/main/main.js');
   assert.ok(pkg.devDependencies?.['electron-builder'], 'electron-builder devDependency');

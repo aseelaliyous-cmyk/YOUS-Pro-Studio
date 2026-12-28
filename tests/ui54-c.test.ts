@@ -264,5 +264,5 @@ test('ui54: trial shell carries the viewport + no-horizontal-overflow rules', ()
   const trial = readFileSync(join(root, 'scripts', 'build-trial.mjs'), 'utf8');
   assert.match(trial, /overflow-x: hidden/);
   assert.match(trial, /max-width: 900px/);
-  assert.match(trial, /YOUS-PRO-Studio-6.1.0-Trial-index\.html/);
+  assert.match(trial, /YOUS-PRO-Studio-6.2.0-Trial-index\.html/);
 });

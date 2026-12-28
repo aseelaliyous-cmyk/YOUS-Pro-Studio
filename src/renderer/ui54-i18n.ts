@@ -834,10 +834,10 @@ export const UI54_STRINGS: Ui54Dict = {
   'projectSettings.fps': { ar: 'معدل الإطارات (fps)', en: 'Frame rate (fps)' },
   'projectSettings.sampleRate': { ar: 'معدل الصوت (Hz)', en: 'Audio sample rate (Hz)' },
   'projectSettings.background': { ar: 'لون خلفية التسلسل', en: 'Sequence background colour' },
-  'projectSettings.colorSpace': { ar: 'مساحة اللون المعلنة', en: 'Declared colour space' },
+  'projectSettings.colorSpace': { ar: 'مساحة لون الإخراج', en: 'Output colour space' },
   'projectSettings.colorSpaceNote': {
-    ar: 'إعلان ووسم تصدير فقط (BT.709): لا يوجد تحويل فعلي بين مساحات اللون في خط المعالجة.',
-    en: 'Declaration and export tagging only (BT.709): no actual conversion between colour spaces happens in the pipeline.',
+    ar: 'تحويل فعلي: تُحوَّل البكسلات من مساحة العمل Rec.709 إلى المساحة المختارة في المعاينة والتصدير، وتطابق وسوم الملف القيم الحقيقية.',
+    en: 'Real conversion: pixels are converted from the Rec.709 working space to the chosen space in preview and export, and file tags match the actual values.',
   },
   'projectSettings.fpsNote': {
     ar: 'تغيير معدل الإطارات يعيد توقيت المقاطع والكي‌فريمات والعلامات بنفس النسبة للحفاظ على التوقيت الزمني (تقريب لأقرب إطار). الكابشن بالملي‌ثانية فلا يتغير توقيته.',

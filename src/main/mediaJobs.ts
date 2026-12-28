@@ -78,9 +78,10 @@ export interface ExportJobSettings {
   /** 6.0: hardware encoder resolved+probed in main only (e.g. h264_nvenc). */
   hwEncoder?: string;
   /** 6.1 declared sequence colour space; absent = 'rec709'. Export tags
-   *  the stream accordingly (BT.709 primaries/matrix; sRGB transfer for
-   *  'srgb'). No colour-space conversion is performed (documented). */
-  colorSpace?: 'rec709' | 'srgb';
+   *  the stream accordingly (BT.709 primaries/matrix; transfer matches
+   *  the declared space). 6.2: pixels were already converted to that
+   *  space by the compositor; ffmpeg must not convert again. */
+  colorSpace?: 'rec709' | 'srgb' | 'gamma22';
 }
 
 export interface ExportSummary {
@@ -278,9 +279,9 @@ export function validateExportSettings(s: unknown): ExportJobSettings {
     && !['ultrafast','superfast','veryfast','faster','fast','medium','slow','slower'].includes(encoderPreset)) {
     throw new Error('preset ترميز غير مدعوم');
   }
-  const colorSpace = (s.colorSpace ?? 'rec709') as 'rec709' | 'srgb';
-  if (colorSpace !== 'rec709' && colorSpace !== 'srgb') {
-    throw new Error('مساحة لون التصدير يجب أن تكون rec709 أو srgb');
+  const colorSpace = (s.colorSpace ?? 'rec709') as 'rec709' | 'srgb' | 'gamma22';
+  if (colorSpace !== 'rec709' && colorSpace !== 'srgb' && colorSpace !== 'gamma22') {
+    throw new Error('مساحة لون التصدير يجب أن تكون rec709 أو srgb أو gamma22');
   }
   const hwEncoder = s.hwEncoder === undefined ? undefined : String(s.hwEncoder);
   if (hwEncoder !== undefined
@@ -378,15 +379,20 @@ export function buildExportArgs(settings: ExportJobSettings, tempPath: string): 
 
   const vcodec = s.videoCodec ?? defaultVideoCodec53(s.format);
   const preset = s.encoderPreset ?? 'veryfast';
-  // 6.1 colour conversion + tagging: frames arrive as full-range RGB;
-  // convert to limited-range YUV with the BT.709 matrix and stamp
-  // primaries/transfer/matrix/range on the frames so every encoder
-  // (x264/x265/VP9/AV1/hw) writes the VUI tags — generic -color_* output
-  // options alone do not reach x264/VP9 VUI (verified with ffprobe).
-  // Transfer is BT.709, or sRGB when the sequence declares sRGB; pixel
-  // values are NOT converted between transfer functions (documented).
-  const transfer61 = s.colorSpace === 'srgb' ? 'iec61966-2-1' : 'bt709';
+  // 6.1 tagging + 6.2 real conversion: the compositor already converted
+  // the finished frame from the BT.709 working space to the declared
+  // space (core/color.ts convertColorSpaceRgba62 / shader mirror), so
+  // frames arrive as full-range RGB *in the declared transfer*. The
+  // scale filter therefore declares in_transfer = out_transfer (no
+  // second transfer conversion here — that would double-convert) and
+  // only converts range + matrix to limited-range BT.709 YUV, stamping
+  // primaries/transfer/matrix/range so every encoder writes VUI tags
+  // that describe the actual pixel values. Gamma 2.2's transfer name
+  // in ffmpeg/VUI is bt470m (gamma22 is accepted as an alias).
+  const transfer61 = s.colorSpace === 'srgb' ? 'iec61966-2-1'
+    : s.colorSpace === 'gamma22' ? 'gamma22' : 'bt709';
   const colorScale61 = 'scale=in_range=full:out_range=limited'
+    + `:in_primaries=bt709:in_transfer=${transfer61}`
     + `:out_color_matrix=bt709:out_primaries=bt709:out_transfer=${transfer61}`;
   if (!s.hwEncoder?.endsWith('_vaapi')) args.push('-vf', colorScale61);
   if (s.hwEncoder) {

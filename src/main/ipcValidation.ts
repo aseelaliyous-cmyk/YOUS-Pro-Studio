@@ -265,7 +265,7 @@ export function parseExportRequest(payload: unknown): ExportRequest {
     ...(o.engineMode !== undefined ? { engineMode: enumField(o.engineMode, ['auto','cpu-only','gpu-preferred','gpu-only'], 'engineMode') as ExportRequest['engineMode'] } : {}),
     ...(o.nativeEnhance !== undefined ? { nativeEnhance: enumField(o.nativeEnhance, ['none','sharpen','denoise'], 'nativeEnhance') as ExportRequest['nativeEnhance'] } : {}),
     ...(o.engineThreads !== undefined ? { engineThreads: Math.round(finite(o.engineThreads, 'engineThreads', 0, 64)) } : {}),
-    ...(o.colorSpace !== undefined ? { colorSpace: enumField(o.colorSpace, ['rec709','srgb'], 'colorSpace') as ExportRequest['colorSpace'] } : {}),
+    ...(o.colorSpace !== undefined ? { colorSpace: enumField(o.colorSpace, ['rec709','srgb','gamma22'], 'colorSpace') as ExportRequest['colorSpace'] } : {}),
   };
 }
 
@@ -543,4 +543,21 @@ export function parseTranscriptionRunRequest(payload: unknown): {
     throw new IpcError('transcription offsetMs out of range');
   }
   return { assetId, modelId, language: o.language, offsetMs: o.offsetMs };
+}
+
+/** 6.2 LUT library load: opaque id only — any path-shaped payload,
+ *  extra field, or non-hex id is rejected before main touches disk. */
+export function parseLutLoadRequest62(payload: unknown): { id: string } {
+  assertPayloadSize(payload);
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    throw new IpcError('lut load payload must be an object');
+  }
+  const o = payload as Record<string, unknown>;
+  for (const k of Object.keys(o)) {
+    if (k !== 'id') throw new IpcError(`unknown lut load field: ${k}`);
+  }
+  if (typeof o.id !== 'string' || !/^[a-f0-9]{24}$/.test(o.id)) {
+    throw new IpcError('lut id must be 24 lowercase hex chars');
+  }
+  return { id: o.id };
 }

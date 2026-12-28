@@ -2290,3 +2290,18 @@ body.insp61-scrubbing, body.insp61-scrubbing * { cursor: ew-resize !important; }
 .ui55-fx-row[data-default61] > .insp61-reset { grid-area: reset; }
 .fx51-row { display: flex; align-items: center; gap: 6px; }
 .fx51-row > .mask-slider-row { flex: 1 1 auto; min-width: 0; }
+
+/* 6.2 DPI/small-window layout: at 200% display scaling on a 1920x1080
+   screen the CSS viewport is 960x540 and the preview canvas measured
+   only 213x48. Side panels yield width and the timeline yields height
+   so the stage stays usable; nothing is hidden, panels scroll. */
+@media (max-width: 1100px) {
+  #library-panel { flex-basis: 220px; }
+  #inspector-panel { flex-basis: 240px; }
+}
+@media (max-height: 600px) {
+  #timeline-panel { max-height: 26vh; }
+  #preview-stage { margin-block: 2px; }
+  #transport { padding-bottom: 4px; }
+  .panel-head { padding-block: 5px; }
+}

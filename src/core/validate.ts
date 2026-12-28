@@ -890,7 +890,7 @@ function validateSequence(v: unknown, path: string): Sequence {
       ? { backgroundColor: color(o.backgroundColor, `${path}.backgroundColor`) }
       : {}),
     ...(o.colorSpace !== undefined
-      ? { colorSpace: oneOf(o.colorSpace, `${path}.colorSpace`, ['rec709', 'srgb'] as const) }
+      ? { colorSpace: oneOf(o.colorSpace, `${path}.colorSpace`, ['rec709', 'srgb', 'gamma22'] as const) }
       : {}),
     tracks: arr(o.tracks, `${path}.tracks`, MAX_TRACKS).map((t, i) => validateTrack(t, `${path}.tracks[${i}]`)),
     markers,

@@ -4,7 +4,7 @@
 // scrub math (step/fine/coarse/clamp/precision), persisted group
 // open-state parse/merge, Preferences backward compatibility for
 // inspectorGroups, Alt+1..5 tab commands without shortcut conflicts,
-// 6.1.0 version consistency across package/model/shell/trial, and
+// Version consistency (6.2.0) across package/model/shell/trial, and
 // source guards that reset/scrub/group wiring stays on the real
 // undoable paths (DOM behaviour itself is verified in Electron E2E).
 import { test } from 'node:test';
@@ -137,17 +137,17 @@ test('6.1 Alt+1..5 inspector tab commands, no conflicts', () => {
   for (const id of ids) assert.ok(main.includes(`'${id}':`), id);
 });
 
-test('6.1.0 version is consistent; project schema unchanged', () => {
-  assert.equal(APP_VERSION, '6.1.0');
+test('6.2.0 version is consistent; project schema unchanged', () => {
+  assert.equal(APP_VERSION, '6.2.0');
   const pkg = JSON.parse(read('package.json')) as { version: string };
-  assert.equal(pkg.version, '6.1.0');
+  assert.equal(pkg.version, '6.2.0');
   const shell = read('src/renderer/index.html');
-  assert.ok(shell.includes('<title>YOUS-PRO Studio 6.1.0</title>'));
-  assert.ok(shell.includes('brand-ver55">6.1.0<'));
+  assert.ok(shell.includes('<title>YOUS-PRO Studio 6.2.0</title>'));
+  assert.ok(shell.includes('brand-ver55">6.2.0<'));
   assert.ok(!shell.includes('6.0.1'));
   const trial = read('scripts/build-trial.mjs');
-  assert.ok(trial.includes('YOUS-PRO-Studio-6.1.0-Trial-index.html'));
-  assert.ok(trial.includes('YOUS-PRO Studio 6.1.0'));
+  assert.ok(trial.includes('YOUS-PRO-Studio-6.2.0-Trial-index.html'));
+  assert.ok(trial.includes('YOUS-PRO Studio 6.2.0'));
   // 6.1 fields are all optional; the document schema stays v8 so
   // 6.0.1 projects open unchanged.
   assert.equal(SCHEMA_VERSION, 8);
