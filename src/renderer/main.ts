@@ -5902,6 +5902,11 @@ const colorPanel = new ColorPanel(ui.colorPanelBody, {
     const result = await yous.importLut();
     return result.canceled ? null : (result.lut ?? null);
   },
+  // 6.2 managed LUT library via allowlisted IPC (ids only, no paths).
+  ...(yous ? {
+    listLutFiles: () => yous.listLuts(),
+    loadLutFile: async (id: string) => (await yous.loadLut(id)).lut,
+  } : {}),
   getPreviewPixels: () => compositor.width > 0
     ? { data: compositor.readPixels(), width: compositor.width, height: compositor.height }
     : null,
@@ -8778,6 +8783,390 @@ if (new URLSearchParams(window.location.search).has('smoke')) {
         && out.dropEffect === true
         && out.dropFont === 'Amiri';
       return out;
+    },
+
+    /** 6.2 verification (smoke only): LUT library IPC over the real
+     *  allowlisted channels, Canvas2D vs WebGL2 golden pixel diff on a
+     *  scene with grade/HSL/LUT/effects/shadows/motion-blur, colour-space
+     *  conversion preview-vs-export identity, and layout metrics the
+     *  main process re-reads at several window sizes / zoom factors
+     *  (DPI simulation). WebGL2 here is whatever the host provides —
+     *  software SwiftShader in CI, labelled as such by gpuInfo. */
+    async stage62(): Promise<Record<string, unknown>> {
+      document.querySelectorAll('.modal51-backdrop').forEach((n) => n.remove());
+      document.querySelectorAll<HTMLElement>('.chapters-overlay')
+        .forEach((n) => { n.hidden = true; });
+      document.querySelectorAll('[class*="tour"], [class*="onboarding"]')
+        .forEach((n) => { if (n instanceof HTMLElement) n.remove(); });
+      const out: Record<string, unknown> = {};
+      // --- LUT library IPC (real channels, ids only)
+      if (yous) {
+        const entries = await yous.listLuts();
+        out.lutEntries = entries;
+        for (const entry of entries) {
+          try {
+            const loaded = await yous.loadLut(entry.id);
+            out.lutLoaded = {
+              name: loaded.lut.name, dimension: loaded.lut.dimension,
+              size: loaded.lut.size, dataLen: loaded.lut.data.length,
+              fileName: loaded.fileName,
+            };
+          } catch (e) {
+            // A malformed .cube in the folder must be rejected by main
+            // content validation, never handed to the renderer.
+            out.lutBrokenRejected = String(e).includes('LUT');
+          }
+        }
+        const rejects = async (id: string): Promise<boolean> => {
+          try { await yous.loadLut(id); return false; } catch { return true; }
+        };
+        out.lutRejectPath = await rejects('../../etc/passwd');
+        out.lutRejectBadId = await rejects('not-a-real-id');
+        out.lutRejectUnknown = await rejects('0'.repeat(24));
+      }
+      // --- Golden scene
+      const project = makeProject('ذهبي 6.2');
+      const sequence = project.sequences[0]!;
+      sequence.width = 640;
+      sequence.height = 360;
+      const asset: MediaAsset = {
+        id: newId(), name: 'golden.mp4', kind: 'video', state: 'online',
+        size: 1000, mtimeMs: 1700000000000, contentHash: 'b'.repeat(64),
+        probe: {
+          width: 640, height: 360, durationSec: 30, videoCodec: 'h264',
+          fps: { num: 30, den: 1 },
+        },
+      };
+      project.mediaPool.push(asset);
+      let state: EditorState = { project, session: makeSession(project) };
+      const trackOf = (kind: TrackKind, index = 0) =>
+        activeSequence(state).tracks.filter((t) => t.kind === kind)[index]!;
+      const bg = addElementClip(state, {
+        kind: 'background', name: 'خلفية', sourceIn: 0, sourceOut: 150,
+        background: { type: 'gradient', color1: '#10203a', color2: '#7a2e12', angle: 40 },
+      });
+      state = bg.state;
+      state = addTrack(state, 'video').state;
+      const media = addClip(state, {
+        trackId: trackOf('video', 0).id, kind: 'media', name: 'وسيط',
+        mediaId: asset.id, startFrame: 0, sourceIn: 0, sourceOut: 150,
+        transform: { x: -120, y: 0, scale: 0.8, rotation: 4 },
+      });
+      state = media.state;
+      state = addTrack(state, 'video').state;
+      const text = addElementClip(state, {
+        kind: 'text', name: 'عنوان', text: 'اختبار 6.2',
+        sourceIn: 0, sourceOut: 150,
+        textStyle: { ...defaultTextStyle(), fontSize: 64 },
+        transform: { x: 140, y: -60, scale: 1, rotation: 0 },
+      });
+      state = text.state;
+      const adj = addClip(state, {
+        trackId: trackOf('adjustment').id, kind: 'adjustment',
+        name: 'تعديل', startFrame: 0, sourceIn: 0, sourceOut: 150,
+      });
+      state = adj.state;
+      // Grade + HSL + LUT preset + effects + shadow on the media clip;
+      // HSL on adjustment; motion blur + keyframes on text.
+      const grade = defaultColorGrade();
+      grade.exposure = 0.25; grade.contrast = 1.12; grade.saturation = 1.25;
+      grade.temperature = 0.3; grade.highlights = -0.3; grade.shadows = 0.2;
+      grade.hsl = {
+        red: { hue: 10, saturation: 0.25, luminance: 0.05 },
+        blue: { hue: -8, saturation: 0.2, luminance: 0 },
+      };
+      grade.lutPreset = 'teal-orange';
+      grade.lutIntensity = 0.7;
+      grade.vignette = { amount: 0.3, midpoint: 0.55, feather: 0.6 };
+      const fx = defaultClipEffects();
+      fx.blur = { enabled: true, radiusPx: 2 };
+      fx.sharpen = { enabled: true, amount: 0.5 };
+      fx.chromatic = { enabled: true, shiftPx: 2, angleDeg: 0 };
+      fx.glow = { enabled: true, intensity: 0.35, threshold: 0.6, radiusPx: 10 };
+      const style = normalizeLayerStyle59(undefined);
+      style.dropShadow = {
+        enabled: true, color: '#000000', offsetX: 10, offsetY: 14,
+        blurPx: 12, spreadPx: 2, opacity: 0.7,
+      };
+      state = updateClipProps(state, media.clipId, {
+        grade, effects: fx, layerStyle: style,
+      });
+      const adjGrade = defaultColorGrade();
+      adjGrade.saturation = 1.15;
+      adjGrade.hsl = { green: { hue: -12, saturation: 0.2, luminance: 0.04 } };
+      state = updateClipProps(state, adj.clipId, { grade: adjGrade });
+      state = setClipKeyframes(state, text.clipId, {
+        position: [
+          { frame: 0, value: [60, -60], easing: 'linear' },
+          { frame: 60, value: [220, -60], easing: 'linear' },
+        ],
+      });
+      state = updateClipProps(state, text.clipId, {
+        motionBlur: { enabled: true, shutterAngleDeg: 270, samples: 8 },
+      });
+      validateProject(JSON.parse(JSON.stringify(state.project)));
+      store.load(state);
+      selectedAssetId = null;
+      setPlayhead(30);
+      selectAndReveal59([media.clipId]);
+      render();
+
+      // Deterministic source frame (gradient + checker + circles).
+      const srcCanvas = document.createElement('canvas');
+      srcCanvas.width = 640; srcCanvas.height = 360;
+      const sctx = srcCanvas.getContext('2d')!;
+      const grad = sctx.createLinearGradient(0, 0, 640, 360);
+      grad.addColorStop(0, '#c0392b'); grad.addColorStop(0.5, '#27ae60');
+      grad.addColorStop(1, '#2471a3');
+      sctx.fillStyle = grad; sctx.fillRect(0, 0, 640, 360);
+      for (let y = 0; y < 9; y++) {
+        for (let x = 0; x < 16; x++) {
+          if ((x + y) % 2 === 0) continue;
+          sctx.fillStyle = 'rgba(255,255,255,0.35)';
+          sctx.fillRect(x * 40, y * 40, 40, 40);
+        }
+      }
+      sctx.fillStyle = '#f9e79f';
+      sctx.beginPath(); sctx.arc(320, 180, 70, 0, Math.PI * 2); sctx.fill();
+
+      const scene = evaluateScene(state.project, sequence.id, 30);
+      out.sceneLayers = scene.layers.map((l) => l.kind);
+      const renderWith = (
+        forceCanvas2d: boolean, colorSpace?: 'rec709' | 'srgb' | 'gamma22',
+      ): { mode: string; pixels: Uint8ClampedArray; ms: number } => {
+        const canvas = document.createElement('canvas');
+        const comp = new Compositor(canvas, { forceCanvas2d });
+        comp.resize(640, 360);
+        const t0 = performance.now();
+        comp.render(scene, () => srcCanvas, {
+          quality: 'export', ...(colorSpace ? { colorSpace } : {}),
+        });
+        const ms = performance.now() - t0;
+        const pixels = comp.readPixels();
+        const mode = comp.mode;
+        comp.dispose();
+        return { mode, pixels, ms };
+      };
+      const diffStats = (
+        a: Uint8ClampedArray, b: Uint8ClampedArray,
+      ): { mean: number; max: number; over8: number; pctOver8: number } => {
+        let sum = 0; let max = 0; let over8 = 0; let n = 0;
+        for (let i = 0; i < a.length; i += 4) {
+          for (let c = 0; c < 3; c++) {
+            const d = Math.abs(a[i + c]! - b[i + c]!);
+            sum += d; if (d > max) max = d; if (d > 8) over8++; n++;
+          }
+        }
+        return {
+          mean: sum / n, max, over8,
+          pctOver8: (over8 / n) * 100,
+        };
+      };
+      const cpu = renderWith(true);
+      const gpu = renderWith(false);
+      out.cpuMode = cpu.mode; out.gpuMode = gpu.mode;
+      out.cpuMs = cpu.ms; out.gpuMs = gpu.ms;
+      out.gpuInfo = compositor.gpuInfo();
+      out.diffCanvasVsWebgl = diffStats(cpu.pixels, gpu.pixels);
+      // Layer-by-layer isolation so a large diff names its culprit.
+      const renderScene62 = (
+        sub: SceneEvaluation, forceCanvas2d: boolean,
+      ): Uint8ClampedArray => {
+        const canvas = document.createElement('canvas');
+        const comp = new Compositor(canvas, { forceCanvas2d });
+        comp.resize(640, 360);
+        comp.render(sub, () => srcCanvas, { quality: 'export' });
+        const px = comp.readPixels();
+        comp.dispose();
+        return px;
+      };
+      const subScene = (kinds: string[]): SceneEvaluation => ({
+        ...scene, layers: scene.layers.filter((l) => kinds.includes(l.kind)),
+      });
+      const mediaVariants: [string, (l: SceneLayer) => SceneLayer][] = [
+        ['media-plain', (l) => ({ ...l, grade: undefined, effects: undefined, layerStyle: undefined } as SceneLayer)],
+        ['media-grade', (l) => ({ ...l, effects: undefined, layerStyle: undefined } as SceneLayer)],
+        ['media-fx', (l) => ({ ...l, grade: undefined, layerStyle: undefined } as SceneLayer)],
+        ['media-style', (l) => ({ ...l, grade: undefined, effects: undefined } as SceneLayer)],
+      ];
+      for (const [name, mapLayer] of mediaVariants) {
+        const sub: SceneEvaluation = {
+          ...scene,
+          layers: scene.layers
+            .filter((l) => l.kind === 'background' || l.kind === 'media')
+            .map((l) => (l.kind === 'media' ? mapLayer(l) : l)),
+        };
+        out[`diff_${name}`] = diffStats(
+          renderScene62(sub, true), renderScene62(sub, false));
+      }
+      for (const fxName of ['blur', 'sharpen', 'chromatic', 'glow'] as const) {
+        const single = defaultClipEffects();
+        if (fxName === 'blur') single.blur = { enabled: true, radiusPx: 2 };
+        if (fxName === 'sharpen') single.sharpen = { enabled: true, amount: 0.5 };
+        if (fxName === 'chromatic') {
+          single.chromatic = { enabled: true, shiftPx: 2, angleDeg: 0 };
+        }
+        if (fxName === 'glow') {
+          single.glow = { enabled: true, intensity: 0.35, threshold: 0.6, radiusPx: 10 };
+        }
+        const sub: SceneEvaluation = {
+          ...scene,
+          layers: scene.layers
+            .filter((l) => l.kind === 'background' || l.kind === 'media')
+            .map((l) => (l.kind === 'media'
+              ? { ...l, grade: undefined, layerStyle: undefined, effects: single } as SceneLayer
+              : l)),
+        };
+        out[`diff_fx-${fxName}`] = diffStats(
+          renderScene62(sub, true), renderScene62(sub, false));
+      }
+      const gradeStages: [string, (g: ReturnType<typeof defaultColorGrade>) => void][] = [
+        ['basic', (g) => { g.exposure = 0.25; g.contrast = 1.12; g.saturation = 1.25; }],
+        ['temp', (g) => { g.temperature = 0.3; }],
+        ['tonal', (g) => { g.highlights = -0.3; g.shadows = 0.2; }],
+        ['hsl', (g) => {
+          g.hsl = {
+            red: { hue: 10, saturation: 0.25, luminance: 0.05 },
+            blue: { hue: -8, saturation: 0.2, luminance: 0 },
+          };
+        }],
+        ['lut', (g) => { g.lutPreset = 'teal-orange'; g.lutIntensity = 0.7; }],
+        ['vignette', (g) => { g.vignette = { amount: 0.3, midpoint: 0.55, feather: 0.6 }; }],
+      ];
+      for (const [name, applyStage] of gradeStages) {
+        const g = defaultColorGrade();
+        applyStage(g);
+        const sub: SceneEvaluation = {
+          ...scene,
+          layers: scene.layers
+            .filter((l) => l.kind === 'background' || l.kind === 'media')
+            .map((l) => (l.kind === 'media'
+              ? { ...l, grade: g, effects: undefined, layerStyle: undefined } as SceneLayer
+              : l)),
+        };
+        out[`diff_grade-${name}`] = diffStats(
+          renderScene62(sub, true), renderScene62(sub, false));
+      }
+      {
+        const g = defaultColorGrade();
+        const size = 17;
+        const data: number[] = [];
+        for (let bi = 0; bi < size; bi++) {
+          for (let gi = 0; gi < size; gi++) {
+            for (let ri = 0; ri < size; ri++) {
+              data.push(ri / (size - 1), gi / (size - 1), bi / (size - 1));
+            }
+          }
+        }
+        g.lut = { name: 'identity', dimension: 3, size, data, intensity: 1 };
+        const sub: SceneEvaluation = {
+          ...scene,
+          layers: scene.layers
+            .filter((l) => l.kind === 'background' || l.kind === 'media')
+            .map((l) => (l.kind === 'media'
+              ? { ...l, grade: g, effects: undefined, layerStyle: undefined } as SceneLayer
+              : l)),
+        };
+        out['diff_grade-lut-identity'] = diffStats(
+          renderScene62(sub, true), renderScene62(sub, false));
+      }
+      {
+        // Solid-colour, axis-aligned, full-frame media: removes all
+        // resampling so any remaining diff is pure grade math.
+        const solid = document.createElement('canvas');
+        solid.width = 640; solid.height = 360;
+        const solidCtx = solid.getContext('2d')!;
+        solidCtx.fillStyle = 'rgb(180,90,40)';
+        solidCtx.fillRect(0, 0, 640, 360);
+        const g = defaultColorGrade();
+        g.lutPreset = 'teal-orange';
+        g.lutIntensity = 0.7;
+        const sub: SceneEvaluation = {
+          ...scene,
+          layers: scene.layers
+            .filter((l) => l.kind === 'media')
+            .map((l) => ({
+              ...l, grade: g, effects: undefined, layerStyle: undefined,
+              transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+            } as SceneLayer)),
+        };
+        const renderSolid = (forceCanvas2d: boolean): Uint8ClampedArray => {
+          const canvas = document.createElement('canvas');
+          const comp = new Compositor(canvas, { forceCanvas2d });
+          comp.resize(640, 360);
+          comp.render(sub, () => solid, { quality: 'export' });
+          const px = comp.readPixels();
+          comp.dispose();
+          return px;
+        };
+        const cpuSolid = renderSolid(true);
+        const gpuSolid = renderSolid(false);
+        out['diff_lut-solid'] = diffStats(cpuSolid, gpuSolid);
+        out.lutSolidCpu = [cpuSolid[0], cpuSolid[1], cpuSolid[2]];
+        out.lutSolidGpu = [gpuSolid[0], gpuSolid[1], gpuSolid[2]];
+      }
+      for (const kinds of [
+        ['background'], ['background', 'media'], ['background', 'text'],
+        ['background', 'adjustment'], ['background', 'media', 'text'],
+      ]) {
+        const sub = subScene(kinds);
+        out[`diff_${kinds.join('+')}`] = diffStats(
+          renderScene62(sub, true), renderScene62(sub, false));
+      }
+      // Colour conversion: preview path and export path are the same
+      // compositor stage; render twice (preview quality vs export
+      // quality at same size) and require near-identity, plus verify
+      // the conversion actually changed pixels vs rec709.
+      for (const space of ['srgb', 'gamma22'] as const) {
+        const converted = renderWith(true, space);
+        const convertedGpu = renderWith(false, space);
+        out[`diff_${space}_vs_rec709`] = diffStats(cpu.pixels, converted.pixels);
+        out[`diff_${space}_canvas_vs_webgl`] =
+          diffStats(converted.pixels, convertedGpu.pixels);
+      }
+      // Centre pixel values for the report.
+      const centre = (px: Uint8ClampedArray): number[] => {
+        const i = (180 * 640 + 320) * 4;
+        return [px[i]!, px[i + 1]!, px[i + 2]!];
+      };
+      out.centreCpu = centre(cpu.pixels);
+      out.centreGpu = centre(gpu.pixels);
+      out.tabs = document.querySelectorAll('button[data-tab60]').length;
+      out.ok = true;
+      return out;
+    },
+    /** 6.2 layout metrics at the current window size/zoom (main drives
+     *  sizes + zoom factors to simulate DPI scaling). */
+    layout62(): Record<string, unknown> {
+      render();
+      const doc = document.documentElement;
+      const canvas = document.getElementById('program-canvas');
+      const rect = canvas?.getBoundingClientRect();
+      const visible = (sel: string): boolean => {
+        const el = document.querySelector(sel) as HTMLElement | null;
+        return Boolean(el && el.offsetParent !== null
+          && el.getBoundingClientRect().width > 0);
+      };
+      return {
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        devicePixelRatio: window.devicePixelRatio,
+        scrollWidth: doc.scrollWidth,
+        scrollHeight: doc.scrollHeight,
+        overflowX: doc.scrollWidth > window.innerWidth + 1,
+        overflowY: doc.scrollHeight > window.innerHeight + 1,
+        canvasRect: rect ? {
+          x: Math.round(rect.x), y: Math.round(rect.y),
+          w: Math.round(rect.width), h: Math.round(rect.height),
+          withinViewport: rect.left >= -1 && rect.top >= -1
+            && rect.right <= window.innerWidth + 1
+            && rect.bottom <= window.innerHeight + 1,
+        } : null,
+        timelineVisible: visible('#timeline-panel, .timeline-panel, #timeline'),
+        inspectorVisible: visible('#inspector, .inspector, #inspector-body'),
+        libraryVisible: visible('#library, .library, #library-list'),
+        tabs: document.querySelectorAll('button[data-tab60]').length,
+      };
     },
     async runGolden(assets: MediaAsset[]): Promise<Record<string, unknown>> {
       const red = assets.find((a) => a.name === 'red.png');

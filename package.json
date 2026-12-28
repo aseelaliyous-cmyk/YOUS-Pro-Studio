@@ -1,8 +1,8 @@
 {
   "name": "yous-pro-studio",
   "productName": "YOUS-PRO Studio",
-  "version": "6.1.0",
-  "description": "YOUS-PRO Studio 6.1.0 — Hybrid Media Engine (CPU + GPU, Arabic-first)",
+  "version": "6.2.0",
+  "description": "YOUS-PRO Studio 6.2.0 — GPU & Windows Reliability, Hybrid Media Engine (CPU + GPU, Arabic-first)",
   "main": "dist/main/main.js",
   "license": "UNLICENSED",
   "private": true,
@@ -107,7 +107,7 @@
         "application/x-youspro-project"
       ],
       "synopsis": "Professional video editor (Arabic-first)",
-      "description": "YOUS-PRO Studio 6.1.0 — multi-track video editing, Arabic text and transcription, motion elements, effects, color, audio, keyframes, tracking, stabilization and captions.",
+      "description": "YOUS-PRO Studio 6.2.0 — multi-track video editing, Arabic text and transcription, motion elements, effects, color, audio, keyframes, tracking, stabilization and captions.",
       "syncDesktopName": true,
       "extraResources": [
         {

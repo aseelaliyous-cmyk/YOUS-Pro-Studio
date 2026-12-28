@@ -51,7 +51,7 @@ export { defaultDucking, defaultMasterAudio, defaultTrackAudio } from './audio.j
 export const SCHEMA_VERSION = 8;
 
 /** Application release version. package.json and native/CMakeLists.txt mirror this value. */
-export const APP_VERSION = '6.1.0';
+export const APP_VERSION = '6.2.0';
 
 export interface Rational { num: number; den: number; }
 export type TrackKind = 'video' | 'audio' | 'adjustment' | 'caption';
@@ -393,11 +393,12 @@ export interface Sequence {
    *  behind every layer in preview and export. Absent = black (the
    *  pre-5.9 behaviour), so old projects need no migration. */
   backgroundColor?: string;
-  /** 6.1 declared colour space of the sequence. Absent = 'rec709' (the
-   *  historical pipeline: Rec.709 luma, BT.709 export tags). This is a
-   *  declaration + export tagging only — no conversion between spaces is
-   *  performed anywhere in the pipeline (documented limit). */
-  colorSpace?: 'rec709' | 'srgb';
+  /** 6.1 declared colour space; 6.2 makes it real: the working space is
+   *  BT.709 and the finished frame is converted to this space in preview,
+   *  snapshot and export before the export tags are stamped (see
+   *  core/color.ts ColorSpace62). Absent = 'rec709' = historical output,
+   *  byte-identical. Schema stays v8 (optional field, new enum value). */
+  colorSpace?: 'rec709' | 'srgb' | 'gamma22';
   tracks: Track[];
   markers: Marker[];
   /** Phase-4 master bus + music ducking. */

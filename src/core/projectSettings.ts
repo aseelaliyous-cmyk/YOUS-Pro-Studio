@@ -96,7 +96,7 @@ export interface ProjectSettingsPatch {
   sampleRate?: number;
   backgroundColor?: string;
   /** 6.1 declared colour space (declaration + export tags only). */
-  colorSpace?: 'rec709' | 'srgb';
+  colorSpace?: 'rec709' | 'srgb' | 'gamma22';
 }
 
 function fail(msg: string): never {
@@ -164,8 +164,9 @@ export function validateProjectSettingsPatch(
     errors.push('لون الخلفية يجب أن يكون بصيغة #rrggbb');
   }
   if (patch.colorSpace !== undefined
-    && patch.colorSpace !== 'rec709' && patch.colorSpace !== 'srgb') {
-    errors.push('مساحة اللون يجب أن تكون Rec.709 أو sRGB');
+    && patch.colorSpace !== 'rec709' && patch.colorSpace !== 'srgb'
+    && patch.colorSpace !== 'gamma22') {
+    errors.push('مساحة اللون يجب أن تكون Rec.709 أو sRGB أو Gamma 2.2');
   }
   return errors;
 }

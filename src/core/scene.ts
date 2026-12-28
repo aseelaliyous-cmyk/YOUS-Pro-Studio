@@ -210,6 +210,11 @@ export interface SceneEvaluation {
   /** 5.9: sequence background colour painted behind all layers
    *  (preview + export share this evaluation). Absent = black. */
   backgroundColor?: string;
+  /** 6.2: declared output colour space of the evaluated sequence. The
+   *  compositor converts the finished frame from the BT.709 working
+   *  space to this space (preview + snapshot + export share it).
+   *  Absent = 'rec709' (identity, historical output). */
+  colorSpace?: 'rec709' | 'srgb' | 'gamma22';
   /** Visual layers in paint order: bottom first, top last. */
   layers: SceneLayer[];
   audioLayers: AudioSceneLayer[];
@@ -961,6 +966,7 @@ function evaluateSceneInternal(
   return {
     sequenceId: seq.id, frame: at, width: seq.width, height: seq.height,
     fps: { ...seq.fps }, backgroundColor: seq.backgroundColor ?? '#000000',
+    ...(seq.colorSpace ? { colorSpace: seq.colorSpace } : {}),
     layers, audioLayers, warnings,
     masterAudio: seq.masterAudio, ducking: seq.ducking,
   };

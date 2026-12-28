@@ -248,7 +248,7 @@ export function openProjectSettings59(host: ProjectBulkHost59): void {
   const colorSpace = el('select');
   colorSpace.id = 'ps59-color-space';
   colorSpace.setAttribute('aria-label', t('projectSettings.colorSpace'));
-  for (const [value, label] of [['rec709', 'Rec.709'], ['srgb', 'sRGB']] as const) {
+  for (const [value, label] of [['rec709', 'Rec.709'], ['srgb', 'sRGB'], ['gamma22', 'Gamma 2.2']] as const) {
     const opt = el('option', undefined, label);
     opt.value = value;
     colorSpace.append(opt);
@@ -278,7 +278,7 @@ export function openProjectSettings59(host: ProjectBulkHost59): void {
         fps: { num: num!, den: den! },
         sampleRate: Number(srSelect.value),
         backgroundColor: bg.value,
-        colorSpace: colorSpace.value as 'rec709' | 'srgb',
+        colorSpace: colorSpace.value as 'rec709' | 'srgb' | 'gamma22',
       };
       const errors = validateProjectSettingsPatch(
         patch, activeSequence(host.state()));

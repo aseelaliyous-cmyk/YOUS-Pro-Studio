@@ -3282,6 +3282,9 @@ export const EN57: Readonly<Record<string, string>> = {
   "إعادة هذه الخاصية إلى قيمتها الافتراضية (قابل للتراجع)": "Reset this property to its default (undoable)",
   "إعادة هذا المؤثر إلى الحياد وإطفاؤه (قابل للتراجع)": "Reset this effect to neutral and switch it off (undoable)",
   "اختبار 6.1": "Test 6.1",
+  "اختبار 6.2": "Test 6.2",
+  "ذهبي 6.2": "Golden 6.2",
+  "وسيط": "Media",
   "اسحب التسمية": "Drag the label",
   "تعديل ألوان": "Color adjustment",
 };

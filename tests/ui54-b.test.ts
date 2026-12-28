@@ -501,13 +501,14 @@ test('LUT browser lists real .cube files from disk and applies one', async () =>
     setAlphaPreview: () => undefined,
     setBypass: () => undefined,
     refreshPreview: () => undefined,
+    // 6.2: opaque ids only, mirroring the real IPC library contract.
     listLutFiles: async () => {
       const names = (await readdir(dir)).filter((n) => n.endsWith('.cube')).sort();
-      return names.map((name) => ({ name, path: join(dir, name) }));
+      return names.map((name) => ({ id: name, name }));
     },
     // Real LUT shape: 3D size 2 needs 2^3*3 = 24 data values.
-    loadLutFile: async (path) => ({
-      name: path.split(/[\\/]/).pop() ?? path, dimension: 3, size: 2,
+    loadLutFile: async (id) => ({
+      name: id, dimension: 3, size: 2,
       data: Array.from({ length: 24 }, (_, i) => (i % 3) / 2), intensity: 1,
     }),
   });

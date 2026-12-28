@@ -94,11 +94,12 @@ export interface ColorPanelHost {
   setAlphaPreview(enabled: boolean): void;
   setBypass(enabled: boolean): void;
   refreshPreview(): void;
-  /** 5.4 LUT Browser: list real .cube files (wired by main.ts from the
-   *  LUT folder / file dialog). Without it the browser shows the
-   *  generated presets + the imported LUT and the import button. */
-  listLutFiles?: () => Promise<{ name: string; path: string }[]>;
-  loadLutFile?: (path: string) => Promise<LutData | null>;
+  /** 6.2 LUT Browser over the managed library in main: opaque ids +
+   *  display names only — no filesystem path ever reaches the renderer.
+   *  Absent in the browser trial (no main process), where the honest
+   *  hint + presets + import remain. */
+  listLutFiles?: () => Promise<{ id: string; name: string; sizeBytes?: number }[]>;
+  loadLutFile?: (id: string) => Promise<LutData | null>;
   /** 5.5 UI locale; defaults to Arabic when the host does not provide one. */
   locale?: () => Ui54Locale;
   /** 6.1 LUT hover preview: show this grade on the selected clip in the
@@ -933,7 +934,7 @@ export class ColorPanel {
     const host = this.host;
     if (!host.listLutFiles) {
       list.append(el('p', 'hint',
-        'لا مجلد LUT موصول بعد — استخدم «استيراد .cube…» أدناه لملف حقيقي من القرص.'));
+        'مكتبة LUT تحتاج تطبيق Electron — في نسخة المتصفح استخدم الإعدادات الجاهزة أدناه.'));
       return block;
     }
     list.append(el('p', 'hint', 'جارٍ سرد ملفات .cube الحقيقية…'));
@@ -942,7 +943,8 @@ export class ColorPanel {
       if (token !== this.lutListToken || !list.isConnected) return;
       list.replaceChildren();
       if (files.length === 0) {
-        list.append(el('p', 'hint', 'لا ملفات .cube في المجلد الموصول.'));
+        list.append(el('p', 'hint',
+          'مكتبة LUT فارغة — استورد ملف .cube أدناه وسيُحفظ فيها تلقائياً.'));
         return;
       }
       for (const file of files) {
@@ -951,16 +953,16 @@ export class ColorPanel {
         b.type = 'button';
         b.dataset.lutName = file.name;
         b.setAttribute('aria-pressed', String(isActive));
-        b.title = file.path;
+        b.title = file.sizeBytes ? `${file.name}.cube · ${Math.max(1, Math.round(file.sizeBytes / 1024))}KB` : file.name;
         b.addEventListener('click', () => {
           if (!host.loadLutFile) {
-            host.status('تحميل ملف LUT من المتصفح غير موصول — استخدم «استيراد .cube…»', true);
+            host.status('تحميل LUT من المكتبة يحتاج تطبيق Electron', true);
             return;
           }
-          void host.loadLutFile(file.path).then((lut) => {
+          void host.loadLutFile(file.id).then((lut) => {
             if (!lut) return;
             apply('تطبيق LUT من المتصفح', (x) => { x.lut = lut; delete x.lutPreset; });
-            host.status(`طُبّق LUT «${lut.name}» من ${file.name}`);
+            host.status(`طُبّق LUT «${lut.name}» من المكتبة ويُحفظ داخل المشروع`);
             this.render(true);
           }).catch((e: unknown) => {
             host.status(e instanceof Error ? e.message : String(e), true);

@@ -19,12 +19,17 @@ import {
   parseAssetId, parseBoolean,
   parseCaptionExportRequest, parseDroppedPaths, parseExportFrame, parseExportRequest,
   parseJobId, parseLoudnessMixRequest, parseMotionRequest,
+  parseLutLoadRequest62,
   parseProjectId, parseProjectPayload, parseRecording, parseSavePayload, parseSilenceRequest,
   parseSnapshot, parseTranscriptionModelId, parseTranscriptionRunRequest,
   parseSpectrogramRequest, parseWaveformRequest,
   CONTENT_SECURITY_POLICY, SECURITY_PREFERENCES,
 } from './ipcValidation.js';
 import { parseCube } from '../core/color.js';
+import {
+  addLutToLibrary62, listLutLibrary62, loadLutFromLibrary62,
+  LUT_LIBRARY_MAX_BYTES62,
+} from './lutLibrary62.js';
 import { measureLoudness, parseLoudnormJson } from '../core/audio.js';
 import { decodeAudioFile, detectFileSilence, waveformPeaks } from './audioAnalysis.js';
 import { computeSpectrogram53 } from '../core/engine53.js';
@@ -497,6 +502,7 @@ function registerIpc(): void {
       return { ...seg, path: filePath };
     });
     let target: string;
+
     if (GOLDEN_DIR) {
       // Headless golden test only: destination fixed by main-process env,
       // never by the renderer.
@@ -815,6 +821,12 @@ function registerIpc(): void {
     return filePath;
   };
 
+  // 6.2 managed LUT library folder. YOUS_LUT_DIR is a main-process-only
+  // test hook (same pattern as YOUS_GOLDEN_DIR); the renderer cannot
+  // set or even see this path — it only ever receives opaque ids.
+  const lutLibraryDir62 = (): string => process.env.YOUS_LUT_DIR
+    || path.join(app.getPath('userData'), 'luts');
+
   ipcMain.handle(CHANNELS.lutImport, async (event) => {
     guard(event, CHANNELS.lutImport);
     const picked = await dialog.showOpenDialog(mainWindow!, {
@@ -824,11 +836,36 @@ function registerIpc(): void {
     });
     if (picked.canceled || picked.filePaths.length === 0) return { canceled: true };
     const filePath = picked.filePaths[0]!;
+    if (!/\.cube$/i.test(filePath)) throw new Error('ملف LUT يجب أن يكون .cube');
     const stat = await fs.stat(filePath);
-    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('ملف LUT أكبر من حد 32MB');
+    if (!stat.isFile() || stat.size === 0 || stat.size > LUT_LIBRARY_MAX_BYTES62) {
+      throw new Error('ملف LUT أكبر من حد 32MB');
+    }
     const text = await fs.readFile(filePath, 'utf8');
     const lut = parseCube(text, path.basename(filePath).replace(/\.cube$/i, ''));
-    return { canceled: false, lut, fileName: path.basename(filePath) };
+    // 6.2: copy the validated file into the managed library so the LUT
+    // browser lists it from now on. A copy failure does not fail the
+    // import itself (the parsed LUT is already usable + embeddable).
+    let libraryId: string | undefined;
+    try {
+      libraryId = (await addLutToLibrary62(
+        lutLibraryDir62(), path.basename(filePath), text)).id;
+    } catch { libraryId = undefined; }
+    return {
+      canceled: false, lut, fileName: path.basename(filePath),
+      ...(libraryId ? { libraryId } : {}),
+    };
+  });
+
+  ipcMain.handle(CHANNELS.lutList, async (event) => {
+    guard(event, CHANNELS.lutList);
+    return listLutLibrary62(lutLibraryDir62());
+  });
+
+  ipcMain.handle(CHANNELS.lutLoad, async (event, payload: unknown) => {
+    guard(event, CHANNELS.lutLoad);
+    const { id } = parseLutLoadRequest62(payload);
+    return loadLutFromLibrary62(lutLibraryDir62(), id);
   });
 
   ipcMain.handle(CHANNELS.audioWaveform, async (event, payload: unknown) => {
@@ -1727,6 +1764,47 @@ async function runSmoke(win: BrowserWindow): Promise<void> {
         'window.__yousTest.stage61Final()') as Record<string, unknown>;
       console.log(`YOUS_61_FINAL ${JSON.stringify(reportFinal)}`);
       app.exit(ok && reportFinal.ok === true ? 0 : 1);
+      return;
+    }
+    if (process.env.YOUS_62_DIR) {
+      // 6.2: LUT IPC + golden diffs + DPI-simulated layout sweep.
+      // Zoom factor + window size simulate Windows display scaling
+      // (100/125/150/200%) — this is simulation, not a real Windows
+      // device or real DPI; the report says so explicitly.
+      const dir62 = process.env.YOUS_62_DIR;
+      await fs.mkdir(dir62, { recursive: true });
+      const report62 = await win.webContents.executeJavaScript(
+        'window.__yousTest.stage62()') as Record<string, unknown>;
+      const layouts: Record<string, unknown>[] = [];
+      // Fixed physical window, zoom only: this is how Windows display
+      // scaling presents to the app (CSS viewport shrinks as scale
+      // grows). 1920x1080 at 100/125/150/200% + two small windows.
+      for (const [w, h, zoom] of [
+        [1920, 1080, 1], [1920, 1080, 1.25], [1920, 1080, 1.5],
+        [1920, 1080, 2], [1280, 720, 1], [1024, 640, 1],
+      ] as const) {
+        win.webContents.setZoomFactor(zoom);
+        win.setSize(w, h);
+        await new Promise((r) => setTimeout(r, 800));
+        const layout = await win.webContents.executeJavaScript(
+          'window.__yousTest.layout62()') as Record<string, unknown>;
+        layouts.push({ window: `${w}x${h}`, zoom, ...layout });
+      }
+      win.webContents.setZoomFactor(1);
+      win.setSize(1440, 900);
+      await new Promise((r) => setTimeout(r, 450));
+      await win.webContents.executeJavaScript(
+        'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+      win.webContents.invalidate();
+      win.hide();
+      await new Promise((r) => setTimeout(r, 150));
+      win.show();
+      win.focus();
+      await new Promise((r) => setTimeout(r, 500));
+      const shot62 = await win.webContents.capturePage();
+      await fs.writeFile(path.join(dir62, 'stage62.png'), shot62.toPNG());
+      console.log(`YOUS_62 ${JSON.stringify({ ...report62, layouts, consoleErrors })}`);
+      app.exit(ok && report62.ok === true && consoleErrors.length === 0 ? 0 : 1);
       return;
     }
     if (GOLDEN_DIR) {

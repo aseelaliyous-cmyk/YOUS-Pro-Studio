@@ -281,7 +281,8 @@ test('6.1 export args carry BT.709 tags; sRGB changes transfer only', () => {
   assert.ok(joined.includes('-colorspace bt709'));
   assert.ok(joined.includes('-color_range tv'));
   assert.ok(joined.includes(
-    'scale=in_range=full:out_range=limited:out_color_matrix=bt709'
+    'scale=in_range=full:out_range=limited:in_primaries=bt709'
+    + ':in_transfer=bt709:out_color_matrix=bt709'
     + ':out_primaries=bt709:out_transfer=bt709'));
   const srgb = buildExportArgs(
     validateExportSettings(exportSettings({ colorSpace: 'srgb' })), '/tmp/out.mp4');

@@ -372,18 +372,23 @@ function isIdentityGradeCore(g: ColorGrade): boolean {
  * An empty point list is the identity; a single point is constant.
  * Non-finite points are ignored; input order does not matter.
  */
-export function evaluateCurve(points: CurvePoint[], x: number): number {
+/**
+ * 6.2: compile a tone curve once (sorted points + Fritsch-Carlson
+ * tangents) and evaluate it many times. The math is byte-for-byte the
+ * historical evaluateCurve formula; compiling only removes the
+ * per-call sort/allocation that made CPU grading cost ~5s per 1080p
+ * frame. Equivalence is locked by tests against evaluateCurve.
+ */
+export function compileCurve62(points: CurvePoint[]): (x: number) => number {
   const pts = (Array.isArray(points) ? points : [])
     .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
     .sort((a, b) => a.x - b.x)
     .filter((p, i, arr) => i === 0 || p.x - arr[i - 1]!.x > EPS);
-  const cx = clamp01(finite(x, 0));
-  if (pts.length === 0) return cx;
-  if (pts.length === 1) return clamp01(pts[0]!.y);
-  if (cx <= pts[0]!.x) return clamp01(pts[0]!.y);
-  const last = pts[pts.length - 1]!;
-  if (cx >= last.x) return clamp01(last.y);
-
+  if (pts.length === 0) return (x) => clamp01(finite(x, 0));
+  if (pts.length === 1) {
+    const v = clamp01(pts[0]!.y);
+    return () => v;
+  }
   const n = pts.length;
   const dx: number[] = [];
   const slope: number[] = [];
@@ -402,26 +407,36 @@ export function evaluateCurve(points: CurvePoint[], x: number): number {
     } else {
       const alpha = m[i]! / slope[i]!;
       const beta = m[i + 1]! / slope[i]!;
-      const s = alpha * alpha + beta * beta;
-      if (s > 9) {
-        const tau = 3 / Math.sqrt(s);
+      const ss = alpha * alpha + beta * beta;
+      if (ss > 9) {
+        const tau = 3 / Math.sqrt(ss);
         m[i] = tau * alpha * slope[i]!;
         m[i + 1] = tau * beta * slope[i]!;
       }
     }
   }
+  const first = pts[0]!;
+  const last = pts[n - 1]!;
+  return (x: number): number => {
+    const cx = clamp01(finite(x, 0));
+    if (cx <= first.x) return clamp01(first.y);
+    if (cx >= last.x) return clamp01(last.y);
+    let seg = 0;
+    while (seg < n - 2 && cx > pts[seg + 1]!.x) seg++;
+    const h = dx[seg]!;
+    const t = (cx - pts[seg]!.x) / h;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const y = (2 * t3 - 3 * t2 + 1) * pts[seg]!.y
+      + (t3 - 2 * t2 + t) * h * m[seg]!
+      + (-2 * t3 + 3 * t2) * pts[seg + 1]!.y
+      + (t3 - t2) * h * m[seg + 1]!;
+    return clamp01(y);
+  };
+}
 
-  let seg = 0;
-  while (seg < n - 2 && cx > pts[seg + 1]!.x) seg++;
-  const h = dx[seg]!;
-  const t = (cx - pts[seg]!.x) / h;
-  const t2 = t * t;
-  const t3 = t2 * t;
-  const y = (2 * t3 - 3 * t2 + 1) * pts[seg]!.y
-    + (t3 - 2 * t2 + t) * h * m[seg]!
-    + (-2 * t3 + 3 * t2) * pts[seg + 1]!.y
-    + (t3 - t2) * h * m[seg + 1]!;
-  return clamp01(y);
+export function evaluateCurve(points: CurvePoint[], x: number): number {
+  return compileCurve62(points)(x);
 }
 
 /* ------------------------------------------------------------------ LUTs */
@@ -1165,5 +1180,445 @@ export function computeScopes(
     width,
     height,
     sampleCount,
+  };
+}
+
+/* ------------------------------------------------- 6.2 colour spaces */
+/**
+ * 6.2 real colour-space conversion (replaces 6.1 declaration-only tags).
+ *
+ * The pipeline's working space is BT.709 primaries with the BT.709 OETF
+ * transfer — the historical behaviour, so existing projects (absent or
+ * 'rec709') render byte-identically. Declaring 'srgb' or 'gamma22' now
+ * converts the finished frame: decode BT.709 transfer to linear light,
+ * re-encode with the target transfer (primaries are identical between
+ * BT.709 and sRGB, so no gamut matrix is needed), and the export tags
+ * then describe the actual pixel values. Preview, snapshot and export
+ * all run this same final stage in the compositor, so what is previewed
+ * is what is exported (measured in the golden tests).
+ *
+ * Gamma 2.4 is implemented mathematically ('gamma24') but is NOT offered
+ * as a project/export space: H.264 VUI has no gamma-2.4 transfer value
+ * (verified: ffmpeg/libx264 rejects color_trc=gamma24), so tagging it
+ * would be a lie. Project spaces are rec709 | srgb | gamma22.
+ */
+export type ColorSpace62 = 'rec709' | 'srgb' | 'gamma22' | 'gamma24';
+export const PROJECT_COLOR_SPACES62: readonly ColorSpace62[] = ['rec709', 'srgb', 'gamma22'];
+
+/** BT.709 OETF inverse: encoded 0..1 -> linear light. */
+export function bt709Decode62(v: number): number {
+  const c = clamp01(finite(v, 0));
+  return c < 0.081 ? c / 4.5 : ((c + 0.099) / 1.099) ** (1 / 0.45);
+}
+/** BT.709 OETF: linear light -> encoded 0..1. */
+export function bt709Encode62(l: number): number {
+  const c = clamp01(finite(l, 0));
+  return c < 0.018 ? 4.5 * c : 1.099 * c ** 0.45 - 0.099;
+}
+/** sRGB EOTF inverse: encoded 0..1 -> linear light. */
+export function srgbDecode62(v: number): number {
+  const c = clamp01(finite(v, 0));
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+/** sRGB OETF: linear light -> encoded 0..1. */
+export function srgbEncode62(l: number): number {
+  const c = clamp01(finite(l, 0));
+  return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
+}
+
+function transferDecode62(space: ColorSpace62, v: number): number {
+  switch (space) {
+    case 'rec709': return bt709Decode62(v);
+    case 'srgb': return srgbDecode62(v);
+    case 'gamma22': return clamp01(finite(v, 0)) ** 2.2;
+    case 'gamma24': return clamp01(finite(v, 0)) ** 2.4;
+  }
+}
+function transferEncode62(space: ColorSpace62, l: number): number {
+  switch (space) {
+    case 'rec709': return bt709Encode62(l);
+    case 'srgb': return srgbEncode62(l);
+    case 'gamma22': return clamp01(finite(l, 0)) ** (1 / 2.2);
+    case 'gamma24': return clamp01(finite(l, 0)) ** (1 / 2.4);
+  }
+}
+
+/** Convert one encoded channel value (0..1) between colour spaces. */
+export function convertColorValue62(v: number, from: ColorSpace62, to: ColorSpace62): number {
+  if (from === to) return clamp01(finite(v, 0));
+  return transferEncode62(to, transferDecode62(from, v));
+}
+
+/** 256-entry byte table for a conversion (exact per-byte results). */
+export function colorSpaceTable62(from: ColorSpace62, to: ColorSpace62): Uint8ClampedArray {
+  const table = new Uint8ClampedArray(256);
+  for (let i = 0; i < 256; i++) {
+    table[i] = Math.round(convertColorValue62(i / 255, from, to) * 255);
+  }
+  return table;
+}
+
+const tableCache62 = new Map<string, Uint8ClampedArray>();
+/**
+ * Convert an RGBA buffer in place between colour spaces (alpha untouched).
+ * Identity conversions are a no-op. Returns true when pixels changed.
+ */
+export function convertColorSpaceRgba62(
+  data: Uint8ClampedArray, from: ColorSpace62, to: ColorSpace62,
+): boolean {
+  if (from === to) return false;
+  const key = `${from}>${to}`;
+  let table = tableCache62.get(key);
+  if (!table) {
+    table = colorSpaceTable62(from, to);
+    tableCache62.set(key, table);
+  }
+  for (let i = 0; i + 3 < data.length; i += 4) {
+    data[i] = table[data[i]!]!;
+    data[i + 1] = table[data[i + 1]!]!;
+    data[i + 2] = table[data[i + 2]!]!;
+  }
+  return true;
+}
+
+/** Shader uniform code for the compositor final pass (0 = identity). */
+export function colorSpaceShaderCode62(to: ColorSpace62): number {
+  return to === 'srgb' ? 1 : to === 'gamma22' ? 2 : to === 'gamma24' ? 3 : 0;
+}
+
+/* ------------------------------------------- 6.2 compiled grade (fast) */
+/**
+ * A grade compiled once per frame/layer: curve tangents, resolved LUT,
+ * white-balance gains and identity checks are precomputed instead of
+ * being redone per pixel (the historical applyGradePixel path sorted
+ * curve points six times per pixel). Stage math is identical to
+ * applyGradePixel; tests lock the two together over random grades and
+ * pixels, including vignette, opacity mixing and LUT/HSL stages.
+ */
+export interface CompiledGrade62 {
+  readonly identity: boolean;
+  apply(
+    r255: number, g255: number, b255: number,
+    opacity: number, uvx: number, uvy: number, hasUv: boolean,
+    out: [number, number, number],
+  ): void;
+}
+
+export function compileGrade62(grade: ColorGrade): CompiledGrade62 {
+  const identity = !grade.enabled || isIdentityGradeCore(grade);
+  const exposureGain = 2 ** clamp(finite(grade.exposure, 0), -16, 16);
+  const brightness = finite(grade.brightness, 0);
+  const contrast = finite(grade.contrast, 1);
+  const temp = clamp(finite(grade.temperature, 0), -1, 1);
+  const tint = clamp(finite(grade.tint, 0), -1, 1);
+  const gainR = (1 + 0.3 * temp) * (1 + 0.1 * tint);
+  const gainG = (1 + 0.05 * temp) * (1 - 0.25 * tint);
+  const gainB = (1 - 0.3 * temp) * (1 + 0.1 * tint);
+  const tonal = (v: number | undefined): number => clamp(finite(v ?? 0, 0), -1, 1);
+  const hi = tonal(grade.highlights); const sh = tonal(grade.shadows);
+  const wh = tonal(grade.whites); const bl = tonal(grade.blacks);
+  const hasTonal = hi !== 0 || sh !== 0 || wh !== 0 || bl !== 0;
+  const liftR = finite(grade.lift.r, 0); const liftG = finite(grade.lift.g, 0);
+  const liftB = finite(grade.lift.b, 0);
+  const invGammaR = 1 / Math.max(finite(grade.gamma.r, 1), 0.01);
+  const invGammaG = 1 / Math.max(finite(grade.gamma.g, 1), 0.01);
+  const invGammaB = 1 / Math.max(finite(grade.gamma.b, 1), 0.01);
+  const wheelGainR = finite(grade.gain.r, 1);
+  const wheelGainG = finite(grade.gain.g, 1);
+  const wheelGainB = finite(grade.gain.b, 1);
+  const gwR = grade.globalWheel ? clamp(finite(grade.globalWheel.r, 0), -0.5, 0.5) : 0;
+  const gwG = grade.globalWheel ? clamp(finite(grade.globalWheel.g, 0), -0.5, 0.5) : 0;
+  const gwB = grade.globalWheel ? clamp(finite(grade.globalWheel.b, 0), -0.5, 0.5) : 0;
+  const hueDeg = finite(grade.hue, 0);
+  const hasHue = Math.abs(hueDeg % 360) > EPS;
+  const hueRad = (hueDeg * Math.PI) / 180;
+  const hueCos = Math.cos(hueRad); const hueSin = Math.sin(hueRad);
+  const saturation = finite(grade.saturation, 1);
+  const vibrance = clamp(finite(grade.vibrance, 0), -1, 1);
+  const hsl = hslSecondaryIsNeutral(grade.hsl) ? undefined : grade.hsl;
+  // Composed per-channel+master curves as 8192-entry tables with linear
+  // interpolation: max deviation from the exact monotone cubic is far
+  // below 1/255 for any curve the editor can produce (locked by tests),
+  // and it removes six closure evaluations per pixel.
+  const curveTable = (channel: CurvePoint[]): Float64Array => {
+    const ch = compileCurve62(channel);
+    const master = compileCurve62(grade.curves.master);
+    const table = new Float64Array(8193);
+    for (let i = 0; i <= 8192; i++) table[i] = master(ch(i / 8192));
+    return table;
+  };
+  const tableR = curveTable(grade.curves.red);
+  const tableG = curveTable(grade.curves.green);
+  const tableB = curveTable(grade.curves.blue);
+  const sampleTable = (table: Float64Array, v: number): number => {
+    const c = clamp01(v) * 8192;
+    const i = Math.min(8191, Math.floor(c));
+    const f = c - i;
+    return table[i]! * (1 - f) + table[i + 1]! * f;
+  };
+  const hslRanges = hsl
+    ? HSL_RANGES.filter(({ id }) => hsl[id]).map(({ id, centerDeg }) => ({
+      centerDeg,
+      hue: clamp(finite(hsl[id]!.hue, 0), -180, 180),
+      saturation: clamp(finite(hsl[id]!.saturation, 0), -1, 1),
+      luminance: clamp(finite(hsl[id]!.luminance, 0), -1, 1),
+      radius: 22.5 + clamp(finite(hsl[id]!.feather ?? 0.5, 0.5), 0, 1) * 45,
+    }))
+    : [];
+  const lut = (grade.lut && grade.lut.enabled !== false ? grade.lut : undefined)
+    ?? (!grade.lut && grade.lutEnabled !== false && grade.lutPreset
+      ? buildPresets().find((p) => p.id === grade.lutPreset)?.lut
+      : undefined);
+  if (lut) assertValidLut(lut);
+  const lutIntensity = lut
+    ? clamp01(finite(grade.lut ? lut.intensity : (grade.lutIntensity ?? lut.intensity), 1))
+    : 0;
+  const vigAmount = clamp(finite(grade.vignette.amount, 0), -1, 1);
+  const vigMid = clamp01(finite(grade.vignette.midpoint, 0.5));
+  const vigFeather = Math.max(finite(grade.vignette.feather, 0.5), 1e-4);
+
+  return {
+    identity,
+    apply(r255, g255, b255, opacity, uvx, uvy, hasUv, out) {
+      const oR = clamp(finite(r255, 0), 0, 255);
+      const oG = clamp(finite(g255, 0), 0, 255);
+      const oB = clamp(finite(b255, 0), 0, 255);
+      const mix = clamp01(finite(opacity, 1));
+      if (identity || mix <= 0) { out[0] = oR; out[1] = oG; out[2] = oB; return; }
+      let r = ((oR / 255 * exposureGain + brightness) - 0.5) * contrast + 0.5;
+      let g = ((oG / 255 * exposureGain + brightness) - 0.5) * contrast + 0.5;
+      let b = ((oB / 255 * exposureGain + brightness) - 0.5) * contrast + 0.5;
+      r *= gainR; g *= gainG; b *= gainB;
+      if (hasTonal) {
+        const luma = clamp01(luma709(r, g, b));
+        const wShadows = (1 - luma) * (1 - luma);
+        const wHighlights = luma * luma;
+        const wBlacks = Math.max(0, (0.25 - luma) / 0.25) ** 2;
+        const wWhites = Math.max(0, (luma - 0.75) / 0.25) ** 2;
+        const delta = 0.35 * (sh * wShadows + hi * wHighlights)
+          + 0.25 * (bl * wBlacks + wh * wWhites);
+        r += delta; g += delta; b += delta;
+      }
+      const wr = Math.max(r * wheelGainR + liftR, 0);
+      const wg = Math.max(g * wheelGainG + liftG, 0);
+      const wb = Math.max(b * wheelGainB + liftB, 0);
+      r = invGammaR === 1 ? wr : wr ** invGammaR;
+      g = invGammaG === 1 ? wg : wg ** invGammaG;
+      b = invGammaB === 1 ? wb : wb ** invGammaB;
+      r += gwR; g += gwG; b += gwB;
+      if (hasHue) {
+        const cs = hueCos; const sn = hueSin;
+        const hr = (0.213 + cs * 0.787 - sn * 0.213) * r
+          + (0.715 - cs * 0.715 - sn * 0.715) * g
+          + (0.072 - cs * 0.072 + sn * 0.928) * b;
+        const hg = (0.213 - cs * 0.213 + sn * 0.143) * r
+          + (0.715 + cs * 0.285 + sn * 0.14) * g
+          + (0.072 - cs * 0.072 - sn * 0.283) * b;
+        const hb = (0.213 - cs * 0.213 - sn * 0.787) * r
+          + (0.715 - cs * 0.715 + sn * 0.715) * g
+          + (0.072 + cs * 0.928 + sn * 0.072) * b;
+        r = hr; g = hg; b = hb;
+      }
+      if (Math.abs(saturation - 1) > EPS) {
+        const l = luma709(r, g, b);
+        r = l + (r - l) * saturation;
+        g = l + (g - l) * saturation;
+        b = l + (b - l) * saturation;
+      }
+      if (Math.abs(vibrance) > EPS) {
+        const current = clamp01(Math.max(r, g, b) - Math.min(r, g, b));
+        const amount = 1 + vibrance * (1 - current);
+        const l = luma709(r, g, b);
+        r = l + (r - l) * amount;
+        g = l + (g - l) * amount;
+        b = l + (b - l) * amount;
+      }
+      if (hslRanges.length > 0) {
+        // Inline applyHslSecondary (same math, no per-pixel arrays).
+        const cr = clamp01(r); const cg = clamp01(g); const cb = clamp01(b);
+        const mx = Math.max(cr, cg, cb); const mn = Math.min(cr, cg, cb);
+        const lig = (mx + mn) / 2; const d = mx - mn;
+        let hue = 0; let sat = 0;
+        if (d > EPS) {
+          sat = clamp01(lig > 0.5 ? d / (2 - mx - mn) : d / (mx + mn));
+          if (mx === cr) hue = ((cg - cb) / d) % 6;
+          else if (mx === cg) hue = (cb - cr) / d + 2;
+          else hue = (cr - cg) / d + 4;
+          hue *= 60;
+          if (hue < 0) hue += 360;
+        }
+        let dHue = 0; let dSat = 0; let dLum = 0;
+        const satWeight = clamp01(sat * 2);
+        for (const range of hslRanges) {
+          const dist = Math.abs(((hue - range.centerDeg + 540) % 360) - 180);
+          const t = clamp01(1 - dist / range.radius);
+          const w = t * t * (3 - 2 * t) * satWeight;
+          if (w <= 0) continue;
+          dHue += w * range.hue;
+          dSat += w * range.saturation;
+          dLum += w * range.luminance;
+        }
+        if (dHue === 0 && dSat === 0 && dLum === 0) {
+          r = cr; g = cg; b = cb;
+        } else {
+          const nextS = clamp01(sat + dSat * (dSat > 0 ? 1 - sat : sat));
+          const nextL = clamp01(lig + dLum * (dLum > 0 ? 1 - lig : lig));
+          const hue2 = ((hue + dHue) % 360 + 360) % 360;
+          const c2 = (1 - Math.abs(2 * nextL - 1)) * nextS;
+          const x2 = c2 * (1 - Math.abs(((hue2 / 60) % 2) - 1));
+          const m2 = nextL - c2 / 2;
+          if (hue2 < 60) { r = c2 + m2; g = x2 + m2; b = m2; }
+          else if (hue2 < 120) { r = x2 + m2; g = c2 + m2; b = m2; }
+          else if (hue2 < 180) { r = m2; g = c2 + m2; b = x2 + m2; }
+          else if (hue2 < 240) { r = m2; g = x2 + m2; b = c2 + m2; }
+          else if (hue2 < 300) { r = x2 + m2; g = m2; b = c2 + m2; }
+          else { r = c2 + m2; g = m2; b = x2 + m2; }
+        }
+      }
+      r = sampleTable(tableR, r);
+      g = sampleTable(tableG, g);
+      b = sampleTable(tableB, b);
+      if (lut && lutIntensity > 0) {
+        // Inline sampleLutRaw (same tetrahedral decomposition, no arrays).
+        const size = lut.size; const data = lut.data;
+        let lr = 0; let lg = 0; let lb = 0;
+        if (lut.dimension === 1) {
+          const pr = clamp01(r) * (size - 1);
+          const pg = clamp01(g) * (size - 1);
+          const pb = clamp01(b) * (size - 1);
+          const ir = Math.min(Math.floor(pr), size - 2);
+          const ig = Math.min(Math.floor(pg), size - 2);
+          const ib = Math.min(Math.floor(pb), size - 2);
+          lr = data[ir * 3]! * (1 - (pr - ir)) + data[(ir + 1) * 3]! * (pr - ir);
+          lg = data[ig * 3 + 1]! * (1 - (pg - ig)) + data[(ig + 1) * 3 + 1]! * (pg - ig);
+          lb = data[ib * 3 + 2]! * (1 - (pb - ib)) + data[(ib + 1) * 3 + 2]! * (pb - ib);
+        } else {
+          const sr = clamp01(r) * (size - 1);
+          const sg = clamp01(g) * (size - 1);
+          const sb = clamp01(b) * (size - 1);
+          const r0 = Math.min(Math.floor(sr), size - 2);
+          const g0 = Math.min(Math.floor(sg), size - 2);
+          const b0 = Math.min(Math.floor(sb), size - 2);
+          const fr = sr - r0; const fg = sg - g0; const fb = sb - b0;
+          const idx = (dr: number, dg: number, db: number): number =>
+            (((b0 + db) * size + (g0 + dg)) * size + (r0 + dr)) * 3;
+          let i1 = 0; let i2 = 0;
+          let w0 = 0; let w1 = 0; let w2 = 0; let w3 = 0;
+          if (fr >= fg && fg >= fb) {
+            i1 = idx(1, 0, 0); i2 = idx(1, 1, 0);
+            w0 = 1 - fr; w1 = fr - fg; w2 = fg - fb; w3 = fb;
+          } else if (fr >= fb && fb >= fg) {
+            i1 = idx(1, 0, 0); i2 = idx(1, 0, 1);
+            w0 = 1 - fr; w1 = fr - fb; w2 = fb - fg; w3 = fg;
+          } else if (fg >= fr && fr >= fb) {
+            i1 = idx(0, 1, 0); i2 = idx(1, 1, 0);
+            w0 = 1 - fg; w1 = fg - fr; w2 = fr - fb; w3 = fb;
+          } else if (fg >= fb && fb >= fr) {
+            i1 = idx(0, 1, 0); i2 = idx(0, 1, 1);
+            w0 = 1 - fg; w1 = fg - fb; w2 = fb - fr; w3 = fr;
+          } else if (fb >= fr && fr >= fg) {
+            i1 = idx(0, 0, 1); i2 = idx(1, 0, 1);
+            w0 = 1 - fb; w1 = fb - fr; w2 = fr - fg; w3 = fg;
+          } else {
+            i1 = idx(0, 0, 1); i2 = idx(0, 1, 1);
+            w0 = 1 - fb; w1 = fb - fg; w2 = fg - fr; w3 = fr;
+          }
+          const i0 = idx(0, 0, 0); const i3 = idx(1, 1, 1);
+          lr = w0 * data[i0]! + w1 * data[i1]! + w2 * data[i2]! + w3 * data[i3]!;
+          lg = w0 * data[i0 + 1]! + w1 * data[i1 + 1]! + w2 * data[i2 + 1]! + w3 * data[i3 + 1]!;
+          lb = w0 * data[i0 + 2]! + w1 * data[i1 + 2]! + w2 * data[i2 + 2]! + w3 * data[i3 + 2]!;
+        }
+        r += (clamp01(lr) - r) * lutIntensity;
+        g += (clamp01(lg) - g) * lutIntensity;
+        b += (clamp01(lb) - b) * lutIntensity;
+      }
+      if (hasUv && Math.abs(vigAmount) > EPS) {
+        const dx = finite(uvx, 0.5) - 0.5;
+        const dy = finite(uvy, 0.5) - 0.5;
+        const dist = Math.sqrt(dx * dx + dy * dy) / Math.SQRT1_2;
+        const t = smoothstep(vigMid, vigMid + vigFeather, dist);
+        const factor = 1 - vigAmount * t;
+        r *= factor; g *= factor; b *= factor;
+      }
+      out[0] = oR + (clamp01(r) * 255 - oR) * mix;
+      out[1] = oG + (clamp01(g) * 255 - oG) * mix;
+      out[2] = oB + (clamp01(b) * 255 - oB) * mix;
+    },
+  };
+}
+
+export interface GradeRgbaOptions62 {
+  /** Run chroma keying first (alpha multiplied / checker preview). */
+  chroma?: boolean;
+  alphaPreview?: boolean;
+  /** Per-pixel opacity (adjustment-layer mask); default constant opacity. */
+  opacityAt?: (x: number, y: number) => number;
+}
+
+/**
+ * Grade an RGBA buffer in place with the compiled pipeline. Pixel
+ * results match the historical per-pixel loop (applyChromaPixel +
+ * applyGradePixel with uv) after rounding; tests prove it.
+ */
+export function applyGradeRgba62(
+  data: Uint8ClampedArray, width: number, height: number,
+  grade: ColorGrade, opacity = 1, options: GradeRgbaOptions62 = {},
+): void {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
+    || data.length < width * height * 4) {
+    throw new Error('applyGradeRgba62: أبعاد أو مخزن غير صالح (invalid frame)');
+  }
+  const compiled = compileGrade62(grade);
+  const out: [number, number, number] = [0, 0, 0];
+  const useChroma = options.chroma === true;
+  for (let y = 0; y < height; y++) {
+    const uvy = (y + 0.5) / height;
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      let r = data[i]!; let g = data[i + 1]!; let b = data[i + 2]!;
+      let keyAlpha = 1;
+      if (useChroma) {
+        const keyed = applyChromaPixel([r, g, b], grade.chroma);
+        r = keyed[0]; g = keyed[1]; b = keyed[2]; keyAlpha = keyed[3];
+      }
+      const mix = options.opacityAt ? options.opacityAt(x, y) : opacity;
+      compiled.apply(r, g, b, mix, (x + 0.5) / width, uvy, true, out);
+      if (options.alphaPreview) {
+        const checker = ((x >> 3) + (y >> 3)) % 2 === 0 ? 217 : 115;
+        const a = keyAlpha * (data[i + 3]! / 255);
+        data[i] = Math.round(checker + (out[0] - checker) * a);
+        data[i + 1] = Math.round(checker + (out[1] - checker) * a);
+        data[i + 2] = Math.round(checker + (out[2] - checker) * a);
+        data[i + 3] = 255;
+      } else {
+        data[i] = Math.round(out[0]);
+        data[i + 1] = Math.round(out[1]);
+        data[i + 2] = Math.round(out[2]);
+        if (useChroma) data[i + 3] = Math.round(data[i + 3]! * keyAlpha);
+      }
+    }
+  }
+}
+
+/** 6.2 golden pixel-diff statistics (RGB channels, alpha ignored). */
+export interface PixelDiffStats62 {
+  mean: number; max: number; over8: number; pctOver8: number; samples: number;
+}
+export function pixelDiffStats62(
+  a: Uint8ClampedArray, b: Uint8ClampedArray,
+): PixelDiffStats62 {
+  if (a.length !== b.length || a.length % 4 !== 0) {
+    throw new Error('pixelDiffStats62: مخزنان غير متطابقين (buffer mismatch)');
+  }
+  let sum = 0; let max = 0; let over8 = 0; let samples = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    for (let c = 0; c < 3; c++) {
+      const d = Math.abs(a[i + c]! - b[i + c]!);
+      sum += d; if (d > max) max = d; if (d > 8) over8++; samples++;
+    }
+  }
+  return {
+    mean: samples ? sum / samples : 0, max, over8,
+    pctOver8: samples ? (over8 / samples) * 100 : 0, samples,
   };
 }

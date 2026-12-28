@@ -33,6 +33,8 @@ const CHANNELS = {
   exportList: 'export:list',
   snapshotSave: 'snapshot:save',
   lutImport: 'lut:import',
+  lutList: 'lut:list',
+  lutLoad: 'lut:load',
   audioWaveform: 'audio:waveform',
   audioSpectrogram: 'audio:spectrogram',
   audioSilence: 'audio:silence',
@@ -140,6 +142,8 @@ const api: YousDesktopApi = Object.freeze({
   searchOpenverse: (query: string) => ipcRenderer.invoke(CHANNELS.openverseSearch, query),
   importOpenverse: (item: unknown) => ipcRenderer.invoke(CHANNELS.openverseImport, item),
   importLut: () => ipcRenderer.invoke(CHANNELS.lutImport),
+  listLuts: () => ipcRenderer.invoke(CHANNELS.lutList),
+  loadLut: (id: string) => ipcRenderer.invoke(CHANNELS.lutLoad, { id }),
   audioWaveform: (assetId: string, buckets: number) =>
     ipcRenderer.invoke(CHANNELS.audioWaveform, { assetId, buckets }),
   audioSpectrogram: (assetId: string) =>
