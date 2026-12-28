@@ -177,7 +177,7 @@ export function textRaster(layer: Extract<SceneLayer, { kind: 'text' }>, scale: 
         } else {
           ctx.shadowBlur = 0; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0;
         }
-        try { (ctx as unknown as { letterSpacing: string }).letterSpacing = `${(layer.letterSpacingEm ?? 0) * fontPx}px`; } catch { /* older canvas */ }
+        try { (ctx as unknown as { letterSpacing: string }).letterSpacing = `${((layer.letterSpacingEm ?? 0) + (st.letterSpacingEm ?? 0)) * fontPx}px`; } catch { /* older canvas */ }
         if (outlineOp && outlineOp.op === 'outline') {
           ctx.strokeStyle = outlineOp.color; ctx.lineWidth = outlineOp.widthPx;
           ctx.lineJoin = 'round'; ctx.strokeText(line, x, y);

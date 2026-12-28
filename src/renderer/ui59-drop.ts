@@ -23,7 +23,7 @@ export const DROP_MIME59 = 'application/x-youspro-drop59';
 
 export type DropSource59 =
   | 'browser' | 'text-preset' | 'template' | 'background-preset'
-  | 'font' | 'layout' | 'shape' | 'asset' | 'tiles';
+  | 'font' | 'layout' | 'shape' | 'asset' | 'tiles' | 'montage';
 
 export interface DropPayload59 {
   v: 1;
@@ -38,7 +38,7 @@ export function encodeDrop59(payload: DropPayload59): string {
 
 const SOURCES59: readonly string[] = [
   'browser', 'text-preset', 'template', 'background-preset',
-  'font', 'layout', 'shape', 'asset', 'tiles',
+  'font', 'layout', 'shape', 'asset', 'tiles', 'montage',
 ];
 
 export function parseDrop59(raw: string | null | undefined): DropPayload59 | null {
@@ -83,8 +83,180 @@ export function makeDraggable59(
     node.title = `${node.title} — أو اسحبه إلى التايملاين`;
   }
   node.addEventListener('dragstart', (ev) => {
+    // A pointer drag already in flight owns this gesture.
+    if (libraryPointerDragActive()) {
+      ev.preventDefault();
+      return;
+    }
     ev.dataTransfer?.setData(DROP_MIME59, encodeDrop59(payload));
     ev.dataTransfer?.setData('text/plain', payload.ref);
     if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copy';
   });
+  makePointerDraggable59(node, payload);
+}
+
+// ---------------------------------------------------- pointer-drag fallback
+//
+// Why: HTML5 drag-and-drop alone proved unreliable for the user
+// («اسحب للتايم لاين لا ينتقل», transitions especially). The cards
+// are <button> elements wrapping a live-preview <canvas>; native
+// drag initiation from the canvas/button varies, HTML5 DnD does not
+// exist on touch at all, and the drop target was only the exact
+// timeline canvas. This pointer-based drag is the reliable path:
+// mouse drags after a small threshold, touch/pen after a long press
+// (so library scrolling still works), with a visible ghost; main.ts
+// registers the drop handler that shows the timeline indicator and
+// applies the payload through the same handleLibraryDrop59 path.
+// Native HTML5 drag stays wired for desktop users who prefer it and
+// for dropping media into preview tiles.
+
+export type LibraryPointerDropPhase = 'move' | 'up' | 'cancel';
+export type LibraryPointerDropHandler = (
+  payload: DropPayload59, clientX: number, clientY: number,
+  phase: LibraryPointerDropPhase,
+) => boolean;
+
+let pointerDropHandler: LibraryPointerDropHandler | null = null;
+export function setLibraryPointerDropHandler(
+  handler: LibraryPointerDropHandler | null,
+): void {
+  pointerDropHandler = handler;
+}
+
+/** True while a pointer drag is in flight (click suppression). */
+let pointerDragActive = false;
+export function libraryPointerDragActive(): boolean {
+  return pointerDragActive;
+}
+
+function dragGhostLabel(node: HTMLElement): string {
+  const title = node.querySelector('b')?.textContent?.trim()
+    || node.getAttribute('aria-label')?.split('—')[0]?.trim()
+    || node.textContent?.trim().slice(0, 40)
+    || 'عنصر مكتبة';
+  return title;
+}
+
+/**
+ * Pointer drag for a library card. Returns a detach function.
+ * A completed drag suppresses the click that follows pointerup so
+ * dropping never also triggers click-to-add.
+ */
+export function makePointerDraggable59(
+  node: HTMLElement, payload: DropPayload59,
+): () => void {
+  let startX = 0;
+  let startY = 0;
+  let pointerId: number | null = null;
+  let armed = false;
+  let dragging = false;
+  let longPressTimer = 0;
+  let ghost: HTMLDivElement | null = null;
+
+  const cleanup = (): void => {
+    if (longPressTimer) window.clearTimeout(longPressTimer);
+    longPressTimer = 0;
+    ghost?.remove();
+    ghost = null;
+    pointerId = null;
+    armed = false;
+    dragging = false;
+    pointerDragActive = false;
+    window.removeEventListener('pointermove', onMove, true);
+    window.removeEventListener('pointerup', onUp, true);
+    window.removeEventListener('pointercancel', onCancel, true);
+  };
+
+  const beginDrag = (clientX: number, clientY: number): void => {
+    dragging = true;
+    pointerDragActive = true;
+    ghost = document.createElement('div');
+    ghost.className = 'lib-drag-ghost';
+    ghost.textContent = dragGhostLabel(node);
+    ghost.style.left = `${clientX}px`;
+    ghost.style.top = `${clientY}px`;
+    document.body.append(ghost);
+    pointerDropHandler?.(payload, clientX, clientY, 'move');
+  };
+
+  const onMove = (ev: PointerEvent): void => {
+    if (ev.pointerId !== pointerId) return;
+    if (!dragging) {
+      const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+      if (ev.pointerType === 'mouse') {
+        if (dist < 8) return;
+        beginDrag(ev.clientX, ev.clientY);
+      } else {
+        // Touch/pen before the long press fires = library scroll.
+        if (dist > 10) cleanup();
+        return;
+      }
+    }
+    ev.preventDefault();
+    if (ghost) {
+      ghost.style.left = `${ev.clientX}px`;
+      ghost.style.top = `${ev.clientY}px`;
+    }
+    pointerDropHandler?.(payload, ev.clientX, ev.clientY, 'move');
+  };
+
+  const suppressNextClick = (): void => {
+    const suppress = (ev: Event): void => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.removeEventListener('click', suppress, true);
+    };
+    window.addEventListener('click', suppress, true);
+    window.setTimeout(
+      () => window.removeEventListener('click', suppress, true), 350);
+  };
+
+  const onUp = (ev: PointerEvent): void => {
+    if (ev.pointerId !== pointerId) return;
+    const wasDragging = dragging;
+    const { clientX, clientY } = ev;
+    cleanup();
+    if (wasDragging) {
+      suppressNextClick();
+      pointerDropHandler?.(payload, clientX, clientY, 'up');
+    }
+  };
+  const onCancel = (ev: PointerEvent): void => {
+    if (ev.pointerId !== pointerId) return;
+    const wasDragging = dragging;
+    const { clientX, clientY } = ev;
+    cleanup();
+    if (wasDragging) {
+      pointerDropHandler?.(payload, clientX, clientY, 'cancel');
+    }
+  };
+
+  const onDown = (ev: PointerEvent): void => {
+    if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+    // Inner controls (favourite/preview/apply buttons, inputs) keep
+    // their own behaviour; the card itself may be a <button>.
+    const target = ev.target as HTMLElement;
+    const inner = target.closest('button, input, select, textarea, a');
+    if (inner && inner !== node) return;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    pointerId = ev.pointerId;
+    armed = true;
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    if (ev.pointerType !== 'mouse') {
+      longPressTimer = window.setTimeout(() => {
+        if (armed && pointerId !== null && !dragging) {
+          beginDrag(startX, startY);
+        }
+      }, 320);
+    }
+  };
+
+  node.addEventListener('pointerdown', onDown);
+  return () => {
+    node.removeEventListener('pointerdown', onDown);
+    cleanup();
+  };
 }

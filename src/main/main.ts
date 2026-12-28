@@ -277,7 +277,7 @@ async function openExternalProject(filePath: string): Promise<void> {
     if (choice !== 0) return;
   }
   try {
-    const { project } = await loadProjectFromFile(filePath);
+    const { project, recoveredFromBackup } = await loadProjectFromFile(filePath);
     await refreshAssetStates(project);
     registry.clear();
     registry.registerAll(project.mediaPool);
@@ -287,6 +287,7 @@ async function openExternalProject(filePath: string): Promise<void> {
       canceled: false,
       project: sanitizeProjectForRenderer(project),
       fileName: path.basename(filePath),
+      ...(recoveredFromBackup ? { recoveredFromBackup: true } : {}),
     } satisfies OpenProjectResult);
     if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
     else send();
@@ -338,13 +339,17 @@ function registerIpc(): void {
     });
     if (picked.canceled || picked.filePaths.length === 0) return { canceled: true };
     const filePath = picked.filePaths[0]!;
-    const { project } = await loadProjectFromFile(filePath);
+    const { project, recoveredFromBackup } = await loadProjectFromFile(filePath);
     await refreshAssetStates(project);
     registry.clear();
     registry.registerAll(project.mediaPool);
     currentProjectPath = filePath;
     rendererDirty = false;
-    return { canceled: false, project: sanitizeProjectForRenderer(project), fileName: path.basename(filePath) };
+    return {
+      canceled: false, project: sanitizeProjectForRenderer(project),
+      fileName: path.basename(filePath),
+      ...(recoveredFromBackup ? { recoveredFromBackup: true } : {}),
+    };
   });
 
   ipcMain.handle(CHANNELS.projectSave, async (event, payload: unknown): Promise<SaveProjectResult> => {
@@ -507,10 +512,14 @@ function registerIpc(): void {
       // Headless golden test only: destination fixed by main-process env,
       // never by the renderer.
       const safeName = request.suggestedName.replace(/[^a-zA-Z0-9-_]/g, '');
+      const prioritiesName = /^priorities-(2k|4k|audio)/.exec(safeName);
       target = path.join(GOLDEN_DIR, safeName.startsWith('golden56-1080')
         ? `golden56-1080.${request.format}`
         : safeName.startsWith('golden56-4k')
-          ? `golden56-4k.${request.format}` : `export.${request.format}`);
+          ? `golden56-4k.${request.format}`
+          : prioritiesName
+            ? `priorities-${prioritiesName[1]}.${request.format}`
+            : `export.${request.format}`);
     } else {
       const picked = await dialog.showSaveDialog(mainWindow!, {
         title: 'وجهة التصدير',
@@ -1808,6 +1817,169 @@ async function runSmoke(win: BrowserWindow): Promise<void> {
       return;
     }
 
+
+    if (process.env.YOUS_PRIORITIES_DIR) {
+      // Priorities 1-11 + library drag: 25 staged fixture videos
+      // (distinct colours + tones 200+i*50Hz) -> renderer stage ->
+      // ffprobe/centre/audio analysis of the 2K/4K/audio exports.
+      const dirPrio = process.env.YOUS_PRIORITIES_DIR;
+      await fs.mkdir(dirPrio, { recursive: true });
+      const colors = ['red', 'orange', 'yellow', 'green', 'cyan',
+        'blue', 'purple', 'magenta', 'white', 'lime', 'teal', 'navy',
+        'maroon', 'olive', 'aqua', 'fuchsia', 'silver', 'gray', 'pink',
+        'brown', 'gold', 'violet', 'indigo', 'coral', 'salmon'];
+      const prioAssets = [];
+      for (let i = 0; i < 25; i++) {
+        const file = path.join(dirPrio,
+          `prio-fixture-${String(i + 1).padStart(2, '0')}.mp4`);
+        const gen = spawnSync(ffmpegPath(), [
+          '-y', '-f', 'lavfi',
+          '-i', `color=c=${colors[i]}:size=320x180:rate=30:duration=4`,
+          '-f', 'lavfi', '-i', `sine=frequency=${200 + i * 50}:duration=4`,
+          '-vf', "drawbox=x='mod(t*120\\,260)':y=70:w=40:h=40:color=black@0.55:t=fill",
+          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+          '-shortest', file,
+        ], { encoding: 'utf8' });
+        if (gen.status !== 0) {
+          throw new Error(`prio fixture ${i} failed: ${gen.stderr?.slice(0, 300)}`);
+        }
+        const asset = await inspectMediaFile(file, { ffprobePath: ffprobePath() });
+        prioAssets.push(registry.register(asset));
+      }
+      const reportPrio = await win.webContents.executeJavaScript(
+        `window.__yousTest.stagePriorities(${JSON.stringify(prioAssets)})`,
+      ) as Record<string, unknown>;
+      await win.webContents.executeJavaScript(
+        'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+      win.webContents.invalidate();
+      win.hide();
+      await new Promise((r) => setTimeout(r, 150));
+      win.show();
+      win.focus();
+      await new Promise((r) => setTimeout(r, 500));
+      const shotPrio = await win.webContents.capturePage();
+      await fs.writeFile(path.join(dirPrio, 'stage-priorities.png'), shotPrio.toPNG());
+
+      const probeExport = async (name: string) => {
+        const file = path.join(GOLDEN_DIR || dirPrio, name);
+        const stat = await fs.stat(file).catch(() => null);
+        const probeRaw = spawnSync(ffprobePath(), [
+          '-v', 'error', '-print_format', 'json', '-show_format',
+          '-show_streams', '--', file,
+        ], { encoding: 'utf8' });
+        const probe = probeRaw.status === 0
+          ? JSON.parse(probeRaw.stdout) as Record<string, unknown> : null;
+        const streams = (probe?.streams ?? []) as Record<string, unknown>[];
+        const video = streams.find((st) => st.codec_type === 'video');
+        // Tile centres at t=1s (3x3 grid).
+        let centres: number[][] = [];
+        if (video?.width && video?.height) {
+          const w = Number(video.width);
+          const h = Number(video.height);
+          const frameRaw = spawnSync(ffmpegPath(), [
+            '-v', 'error', '-ss', '0.5', '-i', file,
+            '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+          ], { maxBuffer: 256 * 1024 * 1024 });
+          if (frameRaw.status === 0 && frameRaw.stdout.length >= w * h * 3) {
+            for (let r = 0; r < 3; r++) {
+              for (let c = 0; c < 3; c++) {
+                const x = Math.floor((c + 0.5) / 3 * w);
+                const y = Math.floor((r + 0.5) / 3 * h);
+                const idx = (y * w + x) * 3;
+                centres.push([frameRaw.stdout[idx]!,
+                  frameRaw.stdout[idx + 1]!, frameRaw.stdout[idx + 2]!]);
+              }
+            }
+          }
+        }
+        return {
+          file: name, sizeBytes: stat?.size ?? null,
+          width: video?.width ?? null, height: video?.height ?? null,
+          codec: video?.codec_name ?? null,
+          hasAudio: streams.some((st) => st.codec_type === 'audio'),
+          duration: (probe?.format as Record<string, unknown> | undefined)
+            ?.duration ?? null,
+          centres,
+          distinctCentres: new Set(
+            centres.map((px) => px.map((v) => Math.round(v / 32)).join(','))).size,
+        };
+      };
+      const export2k = await probeExport('priorities-2k.mp4');
+      const export4k = await probeExport('priorities-4k.mp4');
+      const exportAudio = await probeExport('priorities-audio.mp4');
+
+      // Multi-tile audio: decode to mono f32, Goertzel per tone per
+      // second. Fixture tones: tile0 200Hz (0s, 0dB), tile1 250Hz
+      // (muted), tile2 300Hz (from 1s, -12dB), tile3 350Hz (-6dB).
+      const audioFile = path.join(GOLDEN_DIR || dirPrio, 'priorities-audio.mp4');
+      const rawAudio = spawnSync(ffmpegPath(), [
+        '-v', 'error', '-i', audioFile, '-vn', '-ac', '1', '-ar', '48000',
+        '-f', 'f32le', 'pipe:1',
+      ], { maxBuffer: 64 * 1024 * 1024 });
+      const samples = rawAudio.status === 0
+        ? new Float32Array(rawAudio.stdout.buffer,
+          rawAudio.stdout.byteOffset,
+          Math.floor(rawAudio.stdout.length / 4))
+        : new Float32Array(0);
+      const goertzel = (freq: number, fromSec: number, toSec: number) => {
+        const from = Math.floor(fromSec * 48000);
+        const to = Math.min(samples.length, Math.floor(toSec * 48000));
+        if (to <= from) return 0;
+        const omega = 2 * Math.PI * freq / 48000;
+        const coeff = 2 * Math.cos(omega);
+        let s0 = 0; let s1 = 0; let s2 = 0;
+        for (let i = from; i < to; i++) {
+          s0 = samples[i]! + coeff * s1 - s2;
+          s2 = s1; s1 = s0;
+        }
+        const power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+        return Math.sqrt(Math.max(0, power)) / ((to - from) / 2);
+      };
+      const peak = (fromSec: number, toSec: number) => {
+        let max = 0;
+        const from = Math.floor(fromSec * 48000);
+        const to = Math.min(samples.length, Math.floor(toSec * 48000));
+        for (let i = from; i < to; i++) {
+          max = Math.max(max, Math.abs(samples[i]!));
+        }
+        return Math.round(max * 1000) / 1000;
+      };
+      const tone = (freq: number, from: number, to: number) =>
+        Math.round(goertzel(freq, from, to) * 10000) / 10000;
+      const audioAnalysis = {
+        samples: samples.length,
+        sec0to1: {
+          hz200: tone(200, 0.1, 0.95), hz250muted: tone(250, 0.1, 0.95),
+          hz300notYet: tone(300, 0.1, 0.95), hz350: tone(350, 0.1, 0.95),
+          peak: peak(0.1, 0.95),
+        },
+        sec1to2: {
+          hz200: tone(200, 1.1, 1.95), hz250muted: tone(250, 1.1, 1.95),
+          hz300: tone(300, 1.1, 1.95), hz350: tone(350, 1.1, 1.95),
+          peak: peak(1.1, 1.95),
+        },
+        sec2to3: {
+          hz200: tone(200, 2.1, 2.95), hz300: tone(300, 2.1, 2.95),
+          peak: peak(2.1, 2.95),
+        },
+      };
+      const audioOk = audioAnalysis.sec0to1.hz200 > 0.05
+        && audioAnalysis.sec0to1.hz250muted < audioAnalysis.sec0to1.hz200 * 0.25
+        && audioAnalysis.sec0to1.hz300notYet < audioAnalysis.sec0to1.hz200 * 0.25
+        && audioAnalysis.sec1to2.hz300 > 0.005
+        && audioAnalysis.sec1to2.hz300 < audioAnalysis.sec1to2.hz200;
+      const prioOk = reportPrio.ok === true && consoleErrors.length === 0
+        && export2k.width === 2560 && export2k.height === 1440
+        && export4k.width === 3840 && export4k.height === 2160
+        && export2k.distinctCentres >= 7 && export4k.distinctCentres >= 7
+        && audioOk;
+      console.log(`YOUS_PRIORITIES ${JSON.stringify({
+        ...reportPrio, ok: prioOk, consoleErrors,
+        export2k, export4k, exportAudio, audioAnalysis, audioOk,
+      })}`);
+      app.exit(ok && prioOk ? 0 : 1);
+      return;
+    }
     if (process.env.YOUS_TILES_DIR) {
       // Advanced Tile Composer: nine staged fixture videos (generated
       // locally, labelled tile-fixture-*) -> renderer builds a 3x3
