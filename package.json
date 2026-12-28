@@ -12,7 +12,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json && node scripts/copy-static.mjs",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "npm run build && tsc -p tsconfig.test.json && node --test \"dist-test/tests/*.test.js\"",
+    "test": "npm run build && tsc -p tsconfig.test.json && node scripts/run-tests.mjs",
     "start": "npm run build && electron .",
     "smoke": "npm run build && electron . --smoke-test",
     "build:trial": "npm run build && node scripts/build-trial.mjs",
