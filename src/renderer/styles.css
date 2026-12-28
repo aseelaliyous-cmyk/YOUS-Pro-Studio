@@ -2131,6 +2131,28 @@ input, textarea, select,
   border-color: #f59e0b; transform: translate(-50%, -50%) rotate(45deg);
 }
 .transform59-overlay.locked59 .transform59-handle { border-color: var(--muted, #9aa1b5); cursor: not-allowed; }
+/* ---- 6.1 visible motion path in the preview ---- */
+.motionpath61-line {
+  fill: none; stroke: #2dd4bf; stroke-width: 2; stroke-dasharray: 6 4;
+  pointer-events: stroke; cursor: copy;
+}
+.motionpath61-handle-line { stroke: #f59e0b; stroke-width: 1; }
+.motionpath61-points { position: absolute; inset: 0; pointer-events: none; }
+.motionpath61-point {
+  position: absolute; width: 12px; height: 12px; padding: 0;
+  transform: translate(-50%, -50%); pointer-events: auto;
+  background: #0f766e; border: 2px solid #2dd4bf; border-radius: 50%;
+  cursor: grab; z-index: 7; touch-action: none;
+}
+.motionpath61-point.selected { background: #2dd4bf; border-color: #fff; }
+.motionpath61-handle {
+  position: absolute; width: 9px; height: 9px; padding: 0;
+  transform: translate(-50%, -50%) rotate(45deg); pointer-events: auto;
+  background: #f59e0b; border: 1.5px solid #fff; border-radius: 2px;
+  cursor: grab; z-index: 7; touch-action: none;
+}
+.transform59-overlay.locked59 .motionpath61-point,
+.transform59-overlay.locked59 .motionpath61-handle { cursor: not-allowed; }
 #btn-warp59.active { background: var(--accent-strong, #2563eb); color: #fff; }
 .direct-text59 {
   position: absolute; z-index: 9; resize: none; outline: 2px solid var(--accent, #4f8cff);
@@ -2209,3 +2231,62 @@ html[data-theme="light"] .insp60-tabs .insp60-tab.active {
 @media (max-width: 900px) {
   .insp60-tab { font-size: 11px; padding-inline: 1px; }
 }
+
+/* 6.1 color: wheel numeric H/S/L, HSL ranges/mask, LUT presets, curve presets */
+.ui61-wheel-nums { display: flex; gap: 4px; justify-content: center; margin: 4px 0; }
+.ui61-wheel-num { display: flex; align-items: center; gap: 2px; font-size: var(--fs-xs); }
+.ui61-wheel-num input { width: 52px; padding: 2px 4px; }
+.ui61-hsl-ranges { flex-wrap: wrap; }
+.ui61-hsl-mask { width: 100%; height: auto; }
+.ui61-lut-warning { color: var(--danger, #e5534b); font-weight: 600; }
+.ui61-lut-presets { flex-wrap: wrap; }
+.ui61-curve-preset-save input[type="text"] { flex: 1 1 120px; min-width: 0; }
+.ui61-curve-preset-recall select { flex: 1 1 120px; min-width: 0; }
+
+/* 6.1 inspector polish: per-property/group reset, label scrubbing */
+.insp61-reset, .insp61-group-reset {
+  flex: none; width: 24px; height: 24px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: transparent; color: var(--muted);
+  font-size: 13px; line-height: 1; cursor: pointer;
+}
+.insp61-reset:hover:not(:disabled),
+.insp61-group-reset:hover:not(:disabled) {
+  color: #00c2a8; border-color: #00c2a8;
+}
+.insp61-reset:disabled, .insp61-group-reset:disabled {
+  opacity: 0.35; cursor: default;
+}
+.insp61-group-reset { margin-inline-start: auto; }
+.insp61-scrub { cursor: ew-resize; user-select: none; touch-action: none; }
+body.insp61-scrubbing, body.insp61-scrubbing * { cursor: ew-resize !important; }
+.insp61-group-tools {
+  display: flex; gap: 6px; margin: -4px 0 8px;
+}
+.insp61-groups-btn {
+  flex: 1 1 0; padding: 3px 6px; font-size: var(--fs-xs);
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.insp61-groups-btn:hover { color: var(--text); background: var(--panel-3); }
+.slider-row[data-default61] {
+  grid-template-columns: 1fr auto;
+  grid-template-areas: 'label reset' 'slider num' 'val val';
+}
+.slider-row[data-default61] > .insp61-scrub-label { grid-area: label; }
+.slider-row[data-default61] > input[type='range'] { grid-area: slider; }
+.slider-row[data-default61] > input[type='number'] { grid-area: num; }
+.slider-row[data-default61] > .val { grid-area: val; }
+.slider-row[data-default61] > .insp61-reset { grid-area: reset; justify-self: end; }
+.ui55-fx-row[data-default61] {
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas: 'check label reset' 'slider slider num';
+}
+.ui55-fx-row[data-default61] > input[type='checkbox'] { grid-area: check; }
+.ui55-fx-row[data-default61] > .insp61-scrub-label { grid-area: label; }
+.ui55-fx-row[data-default61] > input[type='range'] { grid-area: slider; }
+.ui55-fx-row[data-default61] > input[type='number'] { grid-area: num; }
+.ui55-fx-row[data-default61] > .insp61-reset { grid-area: reset; }
+.fx51-row { display: flex; align-items: center; gap: 6px; }
+.fx51-row > .mask-slider-row { flex: 1 1 auto; min-width: 0; }

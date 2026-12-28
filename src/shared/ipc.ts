@@ -174,6 +174,8 @@ export interface ExportRequest {
   engineMode?: 'auto' | 'cpu-only' | 'gpu-preferred' | 'gpu-only';
   nativeEnhance?: 'none' | 'sharpen' | 'denoise';
   engineThreads?: number;
+  /** 6.1 declared sequence colour space for export tagging. */
+  colorSpace?: 'rec709' | 'srgb';
 }
 
 export interface EngineInfo60 {

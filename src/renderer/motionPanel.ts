@@ -17,8 +17,17 @@ import { evaluateClipAnimated, staticPropValue, trackingPointAt } from '../core/
 import {
   addStabilizationAnalysis, addTrackingAnalysis, removeStabilizationAnalysis,
   removeTrackingAnalysis, setCamera, setClipKeyframes, setClipStabilization,
-  setClipTrackingLink,
+  setClipTrackingLink, updateClipProps,
 } from '../core/timeline.js';
+import { MOTION_PRESETS } from '../core/fx51.js';
+import {
+  EASE_PRESETS61, applyCustomMotionPreset61, applyEasePresetToTrack61,
+  applyMotionPresetToCamera61, applyMotionPresetToClip61,
+  captureMotionPreset61, copySelectedKeyframes61, defaultMotionBlur61,
+  deleteKeyframes61, detectEasePreset61, insertMotionPathKeyframe61,
+  moveKeyframes61, normalizeMotionBlur61, selectKeyframesInRange61,
+  type EasePreset61Id,
+} from '../core/motion61.js';
 import {
   checkInput, el, numInput, panelButton, selectInput, type PanelHost,
 } from './panelContext.js';
@@ -33,14 +42,19 @@ const PROP_LABELS: Record<AnimatableProp, string> = {
   maskFeather: 'نعومة القناع',
   depth: 'عمق البارالاكس', fxBlur: 'تمويه المؤثر', fxSharpen: 'حدة المؤثر',
   fxGlow: 'توهج المؤثر', fxGrain: 'حبيبات المؤثر', fxChromatic: 'انحراف لوني',
-  fxPixelate: 'بكسلة المؤثر',
+  fxPixelate: 'بكسلة المؤثر', fxDirectionalBlur: 'تمويه اتجاهي',
+  fxDirectionalAngle: 'زاوية التمويه الاتجاهي', fxLens: 'تشوه العدسة',
+  fxNoise: 'ضجيج المؤثر', fxDistortion: 'تشويه المؤثر',
+  fxGlowRadius: 'نصف قطر التوهج',
 };
 
 function propsForClip(clip: Clip): AnimatableProp[] {
   const base: AnimatableProp[] = [
     'position', 'scale', 'rotation', 'opacity', 'anchorX', 'anchorY',
     'exposure', 'brightness', 'contrast', 'saturation', 'audioGainDb', 'audioPan', 'depth',
-    'fxBlur', 'fxSharpen', 'fxGlow', 'fxGrain', 'fxChromatic', 'fxPixelate',
+    'fxBlur', 'fxSharpen', 'fxGlow', 'fxGlowRadius', 'fxGrain', 'fxChromatic',
+    'fxPixelate', 'fxDirectionalBlur', 'fxDirectionalAngle', 'fxLens',
+    'fxNoise', 'fxDistortion',
   ];
   if (clip.kind === 'text') base.push('fontSize', 'fillColor');
   if (clip.kind === 'shape') base.push('shapeWidth', 'shapeHeight');
@@ -60,6 +74,10 @@ export class MotionPanel {
   private stabSmoothing = 15;
   private stabCropZoom = 1.08;
   private jobId: string | null = null;
+  /** 6.1 multi-keyframe selection (frames on the current prop track). */
+  private selectedKf = new Set<number>();
+  private selectionKey = '';
+  private presetName = '';
   private progressEl: HTMLProgressElement | null = null;
   private progressLabel: HTMLElement | null = null;
 
@@ -132,8 +150,7 @@ export class MotionPanel {
   render(): void {
     const root = this.root;
     if (root.contains(document.activeElement)
-      && document.activeElement?.tagName === 'INPUT'
-      && (document.activeElement as HTMLInputElement).type === 'number') return;
+      && document.activeElement?.tagName === 'INPUT') return;
     root.replaceChildren();
     const seq = this.host.getSequence();
     const found = this.host.getClip();
@@ -146,7 +163,16 @@ export class MotionPanel {
     }
     const { clip } = found;
     if (!propsForClip(clip).includes(this.prop)) this.prop = 'position';
+    const selKey = `${clip.id}:${this.prop}`;
+    if (selKey !== this.selectionKey) {
+      this.selectionKey = selKey;
+      this.selectedKf = new Set();
+    }
     root.append(this.keyframeSection(clip));
+    if (clip.kind !== 'caption' && clip.kind !== 'adjustment') {
+      root.append(this.motionBlurSection(clip));
+      root.append(this.presetsSection(clip));
+    }
     root.append(this.trackingSection(clip));
     root.append(this.stabilizationSection(clip));
     root.append(this.analysesSection(clip));
@@ -196,10 +222,47 @@ export class MotionPanel {
       panelButton('مسح الخاصية', 'حذف كل كي فريمات الخاصية',
         () => this.setTrack(clip, this.prop, null, 'مسح كي فريمات الخاصية')),
     );
+    if (this.selectedKf.size > 0) {
+      const selected = [...this.selectedKf];
+      controls.append(
+        panelButton(`حذف المحدد (${selected.length})`,
+          'حذف كل الكي فريمات المحددة بخطوة تراجع واحدة', () => {
+            this.setTrack(clip, this.prop,
+              deleteKeyframes61(track, selected), 'حذف كي فريمات محددة');
+            this.selectedKf = new Set();
+          }),
+        panelButton(`نسخ المحدد (${selected.length})`,
+          'نسخ الكي فريمات المحددة فقط للصقها عند المؤشر', () => {
+            this.clipboard = {
+              prop: this.prop,
+              keyframes: copySelectedKeyframes61(track, selected),
+            };
+            this.host.status(`نُسخ ${selected.length} كي فريم محدد`);
+          }),
+        panelButton('إلغاء التحديد', 'إلغاء تحديد الكي فريمات', () => {
+          this.selectedKf = new Set();
+          this.render();
+        }),
+      );
+    }
+    if (this.prop === 'position' && track.length > 0) {
+      controls.append(panelButton('إضافة نقطة مسار عند المؤشر',
+        'إدراج كي فريم موضع على المسار عند المؤشر دون تغيير الحركة، أو انقر مرتين على خط المسار في المعاينة',
+        () => {
+          if (track.some((kf) => kf.frame === local)) {
+            this.host.status('يوجد كي فريم موضع عند المؤشر أصلاً', true);
+            return;
+          }
+          this.setTrack(clip, 'position',
+            insertMotionPathKeyframe61(track, local),
+            'إضافة نقطة مسار');
+        }));
+    }
     wrap.append(controls);
     wrap.append(el('div', 'hint',
       `${track.length} كي فريم · المؤشر المحلي ${local} من ${clipDurationFrames(clip)} · ` +
-      'اسحب الألماسات في الشريط زمنياً، والنقاط في المنحنى قيمةً وزمناً.'));
+      'اسحب الألماسات زمنياً، وShift+نقر أو السحب على فراغ الشريط لتحديد مجموعة، ' +
+      'ثم اسحب أي ألماسة محددة لنقل المجموعة. مسار الموضع يظهر في المعاينة عند تحديد العنصر.'));
     wrap.append(this.stripCanvas(clip));
     const curveControls = el('div', 'panel-actions');
     curveControls.append(
@@ -207,18 +270,41 @@ export class MotionPanel {
         [['value', 'القيمة'], ['speed', 'السرعة']],
         (v) => { this.curveMode = v as 'value' | 'speed'; this.render(); }),
     );
-    if (atKf) {
+    {
+      // 6.1 named ease presets; the select shows the current type
+      // (Custom when handles were edited by hand). Applies to the
+      // selected group, else the keyframe at the playhead.
+      const reference = this.selectedKf.size > 0
+        ? track.find((kf) => this.selectedKf.has(kf.frame))
+        : atKf;
+      const current = reference ? detectEasePreset61(reference) : 'custom';
       curveControls.append(
-        selectInput('تخفيف الكي فريم الحالي', atKf.easing,
-          [['linear', 'خطي'], ['hold', 'ثبات Hold'], ['bezier', 'بيزييه']],
+        selectInput('التخفيف Ease', current,
+          [
+            ...EASE_PRESETS61.map((info): [string, string] =>
+              [info.id, `${info.labelAr} ${info.labelEn}`]),
+            ['custom', 'مخصص Custom'],
+          ],
           (v) => {
-            const next = upsertKeyframe(track, {
-              ...clone(atKf), easing: v as Keyframe['easing'],
-              ...(v === 'bezier' && !atKf.bezier
-                ? { bezier: [0.42, 0, 0.58, 1] as [number, number, number, number] }
-                : {}),
-            });
-            this.setTrack(clip, this.prop, next, 'تخفيف الكي فريم');
+            if (v === 'custom') {
+              this.host.status(
+                'المخصص يعني مقابض Bézier معدّلة يدوياً من محرر المقابض أسفل');
+              this.render();
+              return;
+            }
+            const frames = this.selectedKf.size > 0
+              ? [...this.selectedKf]
+              : atKf ? [atKf.frame] : [];
+            if (frames.length === 0) {
+              this.host.status(
+                'ضع المؤشر على كي فريم أو حدّد مجموعة أولاً', true);
+              this.render();
+              return;
+            }
+            this.setTrack(clip, this.prop,
+              applyEasePresetToTrack61(
+                track, v as EasePreset61Id, frames),
+              'تخفيف الكي فريم');
           }),
       );
     }
@@ -251,7 +337,7 @@ export class MotionPanel {
   private stripCanvas(clip: Clip): HTMLCanvasElement {
     const canvas = el('canvas', 'kf-strip');
     canvas.width = 900; canvas.height = 54;
-    canvas.title = 'شريط الكي فريم: اسحب ألماسة لتحريكها زمنياً، انقر لنقل المؤشر';
+    canvas.title = 'شريط الكي فريم: اسحب ألماسة لتحريكها، Shift+نقر أو اسحب على الفراغ لتحديد مجموعة، انقر لنقل المؤشر';
     const duration = Math.max(1, clipDurationFrames(clip));
     const draw = () => {
       const ctx = canvas.getContext('2d')!;
@@ -265,37 +351,114 @@ export class MotionPanel {
         const isCurrent = prop === this.prop;
         for (const kf of clip.keyframes?.[prop] ?? []) {
           const x = xFor(kf.frame);
-          ctx.fillStyle = isCurrent ? '#ffd34d' : '#5b7db1';
+          const selected = isCurrent && this.selectedKf.has(kf.frame);
+          ctx.fillStyle = selected ? '#2dd4bf'
+            : isCurrent ? '#ffd34d' : '#5b7db1';
           ctx.beginPath();
           ctx.moveTo(x, h / 2 - 8); ctx.lineTo(x + 7, h / 2);
           ctx.lineTo(x, h / 2 + 8); ctx.lineTo(x - 7, h / 2);
           ctx.closePath(); ctx.fill();
+          if (selected) {
+            ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5;
+            ctx.stroke(); ctx.lineWidth = 1;
+          }
         }
+      }
+      if (marquee) {
+        ctx.fillStyle = 'rgba(45,212,191,0.18)';
+        ctx.strokeStyle = '#2dd4bf';
+        const x0 = Math.min(marquee.x0, marquee.x1);
+        const x1 = Math.max(marquee.x0, marquee.x1);
+        ctx.fillRect(x0, 4, x1 - x0, h - 8);
+        ctx.strokeRect(x0, 4, x1 - x0, h - 8);
       }
       const px = xFor(this.localFrame(clip));
       ctx.strokeStyle = '#ff5c5c';
       ctx.beginPath(); ctx.moveTo(px, 2); ctx.lineTo(px, h - 2); ctx.stroke();
     };
-    draw();
     let dragging: number | null = null;
+    let groupDrag: {
+      startFrame: number; frames: number[];
+      snapshot: KeyframeTrack;
+    } | null = null;
+    let marquee: { x0: number; x1: number; base: Set<number> } | null = null;
+    let marqueeMoved = false;
+    draw();
     const frameAt = (ev: PointerEvent): number => {
       const rect = canvas.getBoundingClientRect();
       const ratio = (ev.clientX - rect.left) / rect.width;
       return Math.round(((ratio * canvas.width - 12) / (canvas.width - 24)) * duration);
     };
+    const xAt = (ev: PointerEvent): number => {
+      const rect = canvas.getBoundingClientRect();
+      return ((ev.clientX - rect.left) / rect.width) * canvas.width;
+    };
     canvas.addEventListener('pointerdown', (ev) => {
       const frame = frameAt(ev);
       const track = clip.keyframes?.[this.prop] ?? [];
       const near = track.find((kf) => Math.abs(kf.frame - frame) <= Math.max(1, duration * 0.01));
+      if (near && ev.shiftKey) {
+        // Shift+click toggles one keyframe in the group selection.
+        if (this.selectedKf.has(near.frame)) this.selectedKf.delete(near.frame);
+        else this.selectedKf.add(near.frame);
+        draw();
+        this.render();
+        return;
+      }
       if (near) {
-        dragging = near.frame;
         canvas.setPointerCapture(ev.pointerId);
+        if (this.selectedKf.has(near.frame) && this.selectedKf.size > 1) {
+          groupDrag = {
+            startFrame: near.frame,
+            frames: [...this.selectedKf],
+            snapshot: clone(track),
+          };
+        } else {
+          dragging = near.frame;
+          this.selectedKf = new Set([near.frame]);
+          draw();
+        }
       } else {
-        this.host.setPlayhead(clip.startFrame + Math.min(duration - 1, Math.max(0, frame)));
-        this.host.refresh();
+        marquee = {
+          x0: xAt(ev), x1: xAt(ev),
+          base: ev.shiftKey ? new Set(this.selectedKf) : new Set(),
+        };
+        marqueeMoved = false;
+        canvas.setPointerCapture(ev.pointerId);
       }
     });
     canvas.addEventListener('pointermove', (ev) => {
+      if (marquee) {
+        marquee.x1 = xAt(ev);
+        if (Math.abs(marquee.x1 - marquee.x0) > 4) marqueeMoved = true;
+        if (marqueeMoved) {
+          const track = clip.keyframes?.[this.prop] ?? [];
+          const f0 = ((Math.min(marquee.x0, marquee.x1) - 12)
+            / (canvas.width - 24)) * duration;
+          const f1 = ((Math.max(marquee.x0, marquee.x1) - 12)
+            / (canvas.width - 24)) * duration;
+          this.selectedKf = new Set([
+            ...marquee.base,
+            ...selectKeyframesInRange61(track, f0, f1),
+          ]);
+        }
+        draw();
+        return;
+      }
+      if (groupDrag) {
+        const delta = frameAt(ev) - groupDrag.startFrame;
+        const result = moveKeyframes61(
+          groupDrag.snapshot, groupDrag.frames, delta, duration - 1);
+        if (this.setTrack(clip, this.prop, result.track,
+          'نقل كي فريمات محددة', `kfgroup:${clip.id}:${this.prop}`)) {
+          this.selectedKf = new Set(
+            groupDrag.frames.map((f) => f + result.deltaApplied));
+          const fresh = this.host.getClip()?.clip;
+          if (fresh) Object.assign(clip, fresh);
+          draw();
+        }
+        return;
+      }
       if (dragging === null) return;
       const frame = Math.min(duration - 1, Math.max(0, frameAt(ev)));
       if (frame === dragging) return;
@@ -304,12 +467,25 @@ export class MotionPanel {
       if (this.setTrack(clip, this.prop, moveKeyframe(track, dragging, frame),
         'تحريك كي فريم', `kfmove:${clip.id}:${this.prop}`)) {
         dragging = frame;
+        this.selectedKf = new Set([frame]);
         const fresh = this.host.getClip()?.clip;
         if (fresh) Object.assign(clip, fresh);
         draw();
       }
     });
-    canvas.addEventListener('pointerup', () => { dragging = null; this.host.refresh(); });
+    canvas.addEventListener('pointerup', (ev) => {
+      if (marquee && !marqueeMoved) {
+        // Plain click on empty strip: seek, as before.
+        const frame = frameAt(ev);
+        this.selectedKf = new Set();
+        this.host.setPlayhead(
+          clip.startFrame + Math.min(duration - 1, Math.max(0, frame)));
+      }
+      dragging = null;
+      groupDrag = null;
+      marquee = null;
+      this.host.refresh();
+    });
     return canvas;
   }
 
@@ -368,11 +544,16 @@ export class MotionPanel {
         ctx.lineWidth = 1;
         for (const kf of clip.keyframes?.[prop] ?? []) {
           const v = comp === null ? (kf.value as number) : ((kf.value as number[])[comp] ?? 0);
-          ctx.fillStyle = colors[ci]!;
+          const selected = this.selectedKf.has(kf.frame);
+          ctx.fillStyle = selected ? '#2dd4bf' : colors[ci]!;
           ctx.beginPath();
           ctx.arc(xFor(kf.frame), yFor(this.curveMode === 'speed' ? valueOf(kf.frame, comp) : v),
-            5, 0, Math.PI * 2);
+            selected ? 7 : 5, 0, Math.PI * 2);
           ctx.fill();
+          if (selected) {
+            ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5;
+            ctx.stroke(); ctx.lineWidth = 1;
+          }
         }
       });
       const px = xFor(this.localFrame(clip));
@@ -396,6 +577,14 @@ export class MotionPanel {
           const dist = Math.hypot(xFor(kf.frame) - mx, yFor(v) - my);
           if (!best || dist < best.dist) best = { frame: kf.frame, comp, dist };
         }
+      }
+      if (best && best.dist < 18 && ev.shiftKey) {
+        if (this.selectedKf.has(best.frame)) {
+          this.selectedKf.delete(best.frame);
+        } else this.selectedKf.add(best.frame);
+        draw();
+        this.render();
+        return;
       }
       if (best && best.dist < 18) {
         drag = { frame: best.frame, comp: best.comp };
@@ -501,6 +690,132 @@ export class MotionPanel {
     });
     canvas.addEventListener('pointerup', () => { dragIndex = null; this.host.refresh(); });
     wrap.append(canvas);
+    return wrap;
+  }
+
+  // ---------------------------------------------------------- motion blur
+  private motionBlurSection(clip: Clip): HTMLElement {
+    const wrap = this.section('التمويه الحركي Motion Blur');
+    const mb = normalizeMotionBlur61(
+      clip.motionBlur ?? defaultMotionBlur61());
+    const setMb = (patch: Partial<typeof mb>) => {
+      this.host.run('التمويه الحركي', (s) => updateClipProps(s, clip.id, {
+        motionBlur: normalizeMotionBlur61({ ...mb, ...patch }),
+      }), `motionblur:${clip.id}`);
+    };
+    const grid = el('div', 'field-grid');
+    grid.append(
+      checkInput('تفعيل التمويه الحركي', mb.enabled, (v) => {
+        setMb({ enabled: v });
+        this.render();
+      }),
+      numInput('زاوية الغالق ° (القوة)', mb.shutterAngleDeg, '5',
+        (v) => setMb({ shutterAngleDeg: v, enabled: true })),
+      numInput('عينات زمنية (2–32)', mb.samples, '1',
+        (v) => setMb({ samples: Math.round(v), enabled: true })),
+    );
+    wrap.append(grid, el('div', 'hint',
+      'تمويه زمني حقيقي: يُعاد تقييم العنصر عند أزمنة فرعية حول الإطار '
+      + 'ويُدمج بمتوسط، فتتناسب شدته مع سرعة الحركة تلقائياً والثابت يبقى حاداً. '
+      + 'المعاينة بحد أقصى 8 عينات والتصدير بالعدد الكامل.'));
+    return wrap;
+  }
+
+  // ---------------------------------------------------------- presets
+  private presetsSection(clip: Clip): HTMLElement {
+    const wrap = this.section('قوالب الحركة');
+    const seq = this.host.getSequence();
+    const row = el('div', 'panel-actions');
+    for (const preset of MOTION_PRESETS) {
+      row.append(panelButton(preset.labelAr, preset.descriptionAr, () => {
+        if (preset.target === 'camera') {
+          this.host.run(`قالب كاميرا: ${preset.labelAr}`, (s) =>
+            setCamera(s, applyMotionPresetToCamera61(
+              seq.camera, preset.id, clip.startFrame,
+              clipDurationFrames(clip), seq.width, seq.height)));
+          return;
+        }
+        this.host.run(`قالب حركة: ${preset.labelAr}`, (s) =>
+          setClipKeyframes(s, clip.id, {
+            ...(clip.keyframes ?? {}),
+            ...applyMotionPresetToClip61(
+              clip, preset.id, clipDurationFrames(clip),
+              seq.width, seq.height),
+          }));
+      }));
+    }
+    wrap.append(row, el('div', 'hint',
+      'كل قالب يولّد كي فريمات عادية قابلة للتحرير بعده؛ قوالب الكاميرا '
+      + 'تكتب على مسارات كاميرا التسلسل بدءاً من هذا المقطع.'));
+
+    const bridge = this.host.motionPresets61;
+    if (!bridge) return wrap;
+    const saveRow = el('div', 'panel-actions');
+    const nameInput = el('input');
+    nameInput.type = 'text';
+    nameInput.value = this.presetName;
+    nameInput.placeholder = 'اسم قالب الحركة المخصص';
+    nameInput.setAttribute('aria-label', 'اسم قالب الحركة المخصص');
+    nameInput.addEventListener('input', () => {
+      this.presetName = nameInput.value;
+    });
+    saveRow.append(nameInput, panelButton(
+      'حفظ حركة العنصر كقالب',
+      'حفظ كي فريمات العنصر الحالي وحركته وتمويهه الحركي باسم في الإعدادات',
+      () => {
+        const name = this.presetName.trim();
+        if (!name) {
+          this.host.status('اكتب اسماً للقالب أولاً', true);
+          return;
+        }
+        const hasMotion = Object.values(clip.keyframes ?? {})
+          .some((t) => (t?.length ?? 0) > 0)
+          || clip.animation || clip.motionBlur;
+        if (!hasMotion) {
+          this.host.status('العنصر بلا كي فريمات أو حركة لحفظها', true);
+          return;
+        }
+        try {
+          bridge.save(captureMotionPreset61(name, clip));
+          this.presetName = '';
+          this.host.status(`حُفظ قالب الحركة «${name}»`);
+          this.render();
+        } catch (e) {
+          this.host.status(
+            e instanceof Error ? e.message : String(e), true);
+        }
+      }));
+    wrap.append(saveRow);
+    for (const preset of bridge.list()) {
+      const kfCount = Object.values(preset.keyframes)
+        .reduce((sum, t) => sum + (t?.length ?? 0), 0);
+      const presetRow = el('div', 'analysis-row');
+      presetRow.append(el('span', undefined,
+        `${preset.name} · ${kfCount} كي فريم`));
+      presetRow.append(
+        panelButton('تطبيق', 'تطبيق القالب على العنصر المحدد (يستبدل كي فريماته، وتبقى قابلة للتحرير)', () => {
+          const applied = applyCustomMotionPreset61(
+            clip.kind, preset, clipDurationFrames(clip));
+          this.host.run(`قالب حركة مخصص: ${preset.name}`, (s) => {
+            let next = setClipKeyframes(s, clip.id, applied.keyframes);
+            if (applied.animation || applied.motionBlur) {
+              next = updateClipProps(next, clip.id, {
+                ...(applied.animation
+                  ? { animation: applied.animation } : {}),
+                ...(applied.motionBlur
+                  ? { motionBlur: applied.motionBlur } : {}),
+              });
+            }
+            return next;
+          });
+        }),
+        panelButton('حذف', 'حذف قالب الحركة المحفوظ', () => {
+          bridge.remove(preset.name);
+          this.render();
+        }),
+      );
+      wrap.append(presetRow);
+    }
     return wrap;
   }
 

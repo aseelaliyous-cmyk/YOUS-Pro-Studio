@@ -1,6 +1,7 @@
 import type {
   Clip, EditorState, MediaAsset, Sequence, Track,
 } from '../core/model.js';
+import type { MotionPreset61 } from '../core/motion61.js';
 import type { YousDesktopApi } from '../shared/ipc.js';
 
 export interface PanelHost {
@@ -16,6 +17,13 @@ export interface PanelHost {
   /** Drag-select a normalized box on the program preview. */
   startBoxPick(onBox: (box: { x: number; y: number; w: number; h: number }) => void): void;
   refresh(): void;
+  /** 6.1 custom motion presets in Preferences (save throws when the
+   *  preset is invalid or the store is full). */
+  motionPresets61?: {
+    list(): MotionPreset61[];
+    save(preset: MotionPreset61): void;
+    remove(name: string): void;
+  };
 }
 
 export function el<K extends keyof HTMLElementTagNameMap>(

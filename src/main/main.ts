@@ -558,6 +558,7 @@ function registerIpc(): void {
       videoCodec: request.videoCodec, audioCodec: request.audioCodec,
       audioBitrateKbps: request.audioBitrateKbps, sampleRate: request.sampleRate,
       frameRateMode: request.frameRateMode, encoderPreset: request.encoderPreset,
+      colorSpace: request.colorSpace,
     }, target);
     if (request.captionSidecar) exportSidecars.set(job.info().id, request.captionSidecar);
     if (request.nativeEnhance && request.nativeEnhance !== 'none') {
@@ -824,7 +825,7 @@ function registerIpc(): void {
     if (picked.canceled || picked.filePaths.length === 0) return { canceled: true };
     const filePath = picked.filePaths[0]!;
     const stat = await fs.stat(filePath);
-    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw new Error('ملف LUT أكبر من حد 8MB');
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('ملف LUT أكبر من حد 32MB');
     const text = await fs.readFile(filePath, 'utf8');
     const lut = parseCube(text, path.basename(filePath).replace(/\.cube$/i, ''));
     return { canceled: false, lut, fileName: path.basename(filePath) };
@@ -1625,7 +1626,7 @@ async function runSmoke(win: BrowserWindow): Promise<void> {
       && interactions.colorPanelVisible === true
       && (interactions.colorControls as number) > 20
       && interactions.scopeCanvas === true
-      && interactions.wheels === 3
+      && interactions.wheels === 4 // 6.1: + Global wheel
       && String(interactions.gradeUndoLabel).includes('تراجع:')
       && interactions.audioPanelVisible === true
       && (interactions.mixerCols as number) >= 3
@@ -1671,6 +1672,61 @@ async function runSmoke(win: BrowserWindow): Promise<void> {
       await fs.writeFile(path.join(dir59, 'transform-handles.png'), shot.toPNG());
       console.log(`YOUS_59 ${JSON.stringify(report59)}`);
       app.exit(ok && report59.ok === true ? 0 : 1);
+      return;
+    }
+    if (process.env.YOUS_61_DIR) {
+      const dir61 = process.env.YOUS_61_DIR;
+      await fs.mkdir(dir61, { recursive: true });
+      const report61 = await win.webContents.executeJavaScript(
+        'window.__yousTest.stage61Motion()') as Record<string, unknown>;
+      await win.webContents.executeJavaScript(
+        'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+      win.webContents.invalidate();
+      win.hide();
+      await new Promise((r) => setTimeout(r, 150));
+      win.show();
+      win.focus();
+      await win.webContents.executeJavaScript(
+        'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+      await new Promise((r) => setTimeout(r, 500));
+      const shot61 = await win.webContents.capturePage();
+      await fs.writeFile(path.join(dir61, 'motion61.png'), shot61.toPNG());
+      console.log(`YOUS_61 ${JSON.stringify(report61)}`);
+      app.exit(ok && report61.ok === true ? 0 : 1);
+      return;
+    }
+    if (process.env.YOUS_61_FINAL_DIR) {
+      // 6.1 phase D: realistic-scene screenshots (color HSL,
+      // effects/shadows, motion/path) + final Inspector checks.
+      const dirFinal = process.env.YOUS_61_FINAL_DIR;
+      await fs.mkdir(dirFinal, { recursive: true });
+      const capture61 = async (name: string): Promise<void> => {
+        await win.webContents.executeJavaScript(
+          'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+        win.webContents.invalidate();
+        win.hide();
+        await new Promise((r) => setTimeout(r, 150));
+        win.show();
+        win.focus();
+        await win.webContents.executeJavaScript(
+          'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+        await new Promise((r) => setTimeout(r, 500));
+        const shot = await win.webContents.capturePage();
+        await fs.writeFile(path.join(dirFinal, name), shot.toPNG());
+      };
+      for (const [kind, name] of [
+        ['color', '01-color-hsl.png'],
+        ['effects', '02-effects-shadows.png'],
+        ['motion', '03-motion-path.png'],
+      ] as const) {
+        await win.webContents.executeJavaScript(
+          `window.__yousTest.stage61Shot(${JSON.stringify(kind)})`);
+        await capture61(name);
+      }
+      const reportFinal = await win.webContents.executeJavaScript(
+        'window.__yousTest.stage61Final()') as Record<string, unknown>;
+      console.log(`YOUS_61_FINAL ${JSON.stringify(reportFinal)}`);
+      app.exit(ok && reportFinal.ok === true ? 0 : 1);
       return;
     }
     if (GOLDEN_DIR) {

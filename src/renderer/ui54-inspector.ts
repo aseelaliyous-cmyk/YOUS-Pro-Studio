@@ -10,7 +10,10 @@
 // says so and shows nothing to drag.
 import { staticPropValue } from '../core/animated.js';
 import { defaultColorGrade, type ColorGrade } from '../core/color.js';
-import { defaultClipEffects, normalizeClipEffects, type ClipEffects } from '../core/fx51.js';
+import {
+  defaultClipEffects, enabledEffectIds61, normalizeClipEffects,
+  type ClipEffects,
+} from '../core/fx51.js';
 import { removeKeyframe, upsertKeyframe, type Keyframe } from '../core/keyframes.js';
 import {
   clipDurationFrames, defaultClipMask, defaultTransform,
@@ -40,7 +43,9 @@ export const INSPECTOR_KEYFRAME_PROPS: readonly [AnimatableProp, string][] = [
   ['maskX', 'قناع X'], ['maskY', 'قناع Y'], ['maskW', 'قناع W'], ['maskH', 'قناع H'],
   ['maskFeather', 'ريشة القناع'], ['fxBlur', 'تمويه'], ['fxSharpen', 'حدة'],
   ['fxGlow', 'توهج'], ['fxGrain', 'حبيبات'], ['fxChromatic', 'انحراف لوني'],
-  ['fxPixelate', 'بكسلة'],
+  ['fxPixelate', 'بكسلة'], ['fxDirectionalBlur', 'تمويه اتجاهي'],
+  ['fxLens', 'تشوه العدسة'], ['fxNoise', 'ضجيج'],
+  ['fxDistortion', 'تشويه'], ['fxGlowRadius', 'نصف قطر التوهج'],
 ];
 
 /** Current (static) value of an animatable prop on a clip. */
@@ -158,8 +163,7 @@ export function inspectorSectionSummary55(
         : 'لا قناع';
     case 'effects': {
       const fx = normalizeClipEffects(clip.effects ?? defaultClipEffects());
-      const on = [fx.blur, fx.sharpen, fx.glow, fx.grain, fx.chromatic, fx.pixelate]
-        .filter((e) => e.enabled).length;
+      const on = enabledEffectIds61(fx).length;
       return on === 0 ? 'لا مؤثرات مفعّلة' : `${on} مفعّلة`;
     }
     case 'color':
@@ -201,8 +205,7 @@ export function inspectorSectionModified56(
       return Boolean(clip.mask);
     case 'effects': {
       const fx = normalizeClipEffects(clip.effects ?? defaultClipEffects());
-      return [fx.blur, fx.sharpen, fx.glow, fx.grain, fx.chromatic, fx.pixelate]
-        .some((e) => e.enabled);
+      return enabledEffectIds61(fx).length > 0;
     }
     case 'color':
       return JSON.stringify(clip.grade) !== JSON.stringify(defaultColorGrade());
@@ -561,10 +564,24 @@ export class Inspector54 {
     num.value = String(Math.round(value * 1000) / 1000);
     num.setAttribute('aria-label', `${label} (رقم)`);
     const val = el('span', 'val', String(Math.round(value * 1000) / 1000));
+    // 6.1: the row advertises its label/default so the Inspector
+    // enhancement layer (ui60) can add tooltips, label scrubbing and
+    // group reset without guessing.
+    row.dataset.label61 = label;
+    const labelSpan = el('span', 'insp61-scrub-label', label);
+    let resetBtn: HTMLButtonElement | null = null;
     if (defaultValue !== undefined) {
+      row.dataset.default61 = String(defaultValue);
       const hint = `${label} — الافتراضي ${defaultValue}، نقرة مزدوجة على المنزلق للإعادة`;
       slider.title = hint;
       num.title = hint;
+      // 6.1: per-property reset, disabled exactly on the default.
+      // Goes through apply() -> the same undoable patch as dragging.
+      resetBtn = el('button', 'insp61-reset', '⟲');
+      resetBtn.type = 'button';
+      resetBtn.setAttribute('aria-label', `إعادة ضبط: ${label}`);
+      resetBtn.title = 'إعادة هذه الخاصية إلى قيمتها الافتراضية (قابل للتراجع)';
+      resetBtn.disabled = Math.abs(value - defaultValue) < 1e-9;
     }
     let lastGood = value;
     const apply = (v: number): boolean => {
@@ -580,6 +597,9 @@ export class Inspector54 {
       slider.value = String(clamped);
       num.value = String(Math.round(clamped * 1000) / 1000);
       val.textContent = String(Math.round(clamped * 1000) / 1000);
+      if (resetBtn && defaultValue !== undefined) {
+        resetBtn.disabled = Math.abs(clamped - defaultValue) < 1e-9;
+      }
       onValue(clamped);
       return true;
     };
@@ -593,8 +613,16 @@ export class Inspector54 {
       slider.addEventListener('dblclick', () => {
         if (apply(defaultValue)) this.host.render?.();
       });
+      resetBtn?.addEventListener('click', () => {
+        if (apply(defaultValue)) this.host.render?.();
+      });
+      // Double-clicking the label resets too (6.1), same undo path.
+      labelSpan.addEventListener('dblclick', () => {
+        if (apply(defaultValue)) this.host.render?.();
+      });
     }
-    row.append(el('span', undefined, label), slider, num, val);
+    row.append(labelSpan, slider, num, val);
+    if (resetBtn) row.append(resetBtn);
     return row;
   }
 
@@ -756,9 +784,34 @@ export class Inspector54 {
       num.value = String(Math.round(value * 100) / 100);
       num.setAttribute('aria-label', `${label} (رقم)`);
       slider.title = `${label} — السحب يفعّل المؤثر تلقائياً`;
+      // 6.1: neutral default + per-effect reset (value to neutral and
+      // effect off, one undoable patch) + scrub label.
+      const neutral = min;
+      wrap.dataset.label61 = label;
+      wrap.dataset.default61 = String(neutral);
+      const fxLabel = el('span', 'insp61-scrub-label', label);
+      const fxReset = el('button', 'insp61-reset', '⟲');
+      fxReset.type = 'button';
+      fxReset.setAttribute('aria-label', `إعادة ضبط: ${label}`);
+      fxReset.title = 'إعادة هذا المؤثر إلى الحياد وإطفاؤه (قابل للتراجع)';
+      const syncFxReset = (): void => {
+        fxReset.disabled = !check.checked
+          && Math.abs(Number(slider.value) - neutral) < 1e-9;
+      };
+      syncFxReset();
+      fxReset.addEventListener('click', () => {
+        check.checked = false;
+        slider.value = String(neutral);
+        num.value = String(neutral);
+        applyFx(false, neutral);
+        syncFxReset();
+        this.host.render?.();
+      });
+      fxLabel.addEventListener('dblclick', () => fxReset.click());
       slider.addEventListener('input', () => {
         num.value = slider.value;
         if (!check.checked) check.checked = true;
+        syncFxReset();
         applyFx(true, Number(slider.value), true);
       });
       slider.addEventListener('change', () => this.host.render?.());
@@ -767,10 +820,11 @@ export class Inspector54 {
         if (!Number.isFinite(v)) return;
         slider.value = String(v);
         if (!check.checked) check.checked = true;
+        syncFxReset();
         applyFx(true, v);
         this.host.render?.();
       });
-      wrap.append(check, el('span', undefined, label), slider, num);
+      wrap.append(check, fxLabel, slider, num, fxReset);
       rows.push(wrap);
     }
     return this.section(clip, 'effects', rows, patch);

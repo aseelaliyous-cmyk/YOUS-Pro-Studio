@@ -437,7 +437,7 @@ test('gradient endpoints follow the background angle convention', () => {
 // ----------------------------------------------------------- motion presets
 
 test('motion presets: catalog complete, tracks valid and clean-ended', () => {
-  assert.equal(MOTION_PRESETS.length, 8);
+  assert.equal(MOTION_PRESETS.length, 14); // 6.1 phase C: +6 presets
   for (const info of MOTION_PRESETS) {
     const tracks = generateMotionPreset(info.id, { durationFrames: 90 });
     for (const [name, track] of Object.entries(tracks)) {

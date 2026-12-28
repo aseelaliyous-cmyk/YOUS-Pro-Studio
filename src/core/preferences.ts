@@ -4,11 +4,19 @@
 // Validation is strict: unknown fields, out-of-range values, oversized or
 // hostile payloads are rejected, never silently repaired (except a missing
 // settings file, which main treats as first run).
-import { clone } from './model.js';
+import { clone, type GradeCurves } from './model.js';
+import {
+  cloneClipEffects61, validateClipEffects, type ClipEffects,
+} from './fx51.js';
 import {
   DEFAULT_ENGINE_SETTINGS60, validateEngineSettings60,
   type EngineSettings60,
 } from './engine60.js';
+import {
+  MOTION_PRESET_LIMITS61, validateMotionPreset61,
+  type MotionPreset61,
+} from './motion61.js';
+export type { MotionPreset61 };
 export type { EngineSettings60 };
 
 export class PreferencesError extends Error {}
@@ -67,6 +75,11 @@ export interface UiState58 {
   /** 6.0.1: last Inspector tab (basic/appearance/motion/color/advanced).
    *  Missing in older preference files = 'basic'. */
   inspectorTab: string;
+  /** 6.1: open Inspector tab groups as "tab:group" ids. null = never
+   *  saved (first group of each tab opens, the pre-6.1 behaviour);
+   *  an empty array = the user closed every group. Missing in older
+   *  preference files = null. */
+  inspectorGroups: string[] | null;
   libraryView: 'grid' | 'list';
   librarySort: string;
   drawerWidth: number;
@@ -79,10 +92,27 @@ export function defaultUiState58(): UiState58 {
     theme: 'dark', locale: 'ar', density: 'advanced', motion: 'on',
     bannerDismissed: false, favorites: [], recentItems: [],
     paletteRecent: [], inspectorSections: [], inspectorTab: 'basic',
+    inspectorGroups: null,
     libraryView: 'grid',
     librarySort: 'name', drawerWidth: 0, startScreen: true,
     onboardingSeen: false,
   };
+}
+
+/** 6.1: a named set of grade curves saved by the user (all 4 channels).
+ *  Stored in Preferences (not the project) so it is reusable across
+ *  projects; applying one writes through the normal undoable grade path. */
+export interface CurvePreset61 {
+  name: string;
+  curves: GradeCurves;
+}
+
+/** 6.1: a named clip-effects set (all groups + effectOrder), reusable
+ *  across projects like curve presets. Applying writes through the
+ *  normal undoable clip patch. */
+export interface EffectPreset61 {
+  name: string;
+  effects: ClipEffects;
 }
 
 export interface Preferences {
@@ -104,6 +134,12 @@ export interface Preferences {
   uiState: UiState58;
   /** 6.0 hybrid engine settings (missing in older files = defaults). */
   engine60: EngineSettings60;
+  /** 6.1 saved curve presets (missing in older files = []). */
+  curvePresets61: CurvePreset61[];
+  /** 6.1 saved effect presets (missing in older files = []). */
+  effectPresets61: EffectPreset61[];
+  /** 6.1 saved custom motion presets (missing in older files = []). */
+  motionPresets61: MotionPreset61[];
 }
 
 export const PREF_LIMITS = {
@@ -117,6 +153,12 @@ export const PREF_LIMITS = {
   timelineHeight: [160, 720] as const,
   drawerHeight: [220, 900] as const,
   maxUserWorkspaces: 20,
+  maxCurvePresets61: 32,
+  maxCurvePresetNameLength: 40,
+  maxEffectPresets61: 32,
+  maxEffectPresetNameLength: 40,
+  maxMotionPresets61: MOTION_PRESET_LIMITS61.maxPresets,
+  maxMotionPresetNameLength: MOTION_PRESET_LIMITS61.maxNameLength,
   maxWorkspaceNameLength: 40,
   maxShortcutOverrides: 128,
 } as const;
@@ -199,6 +241,9 @@ export function defaultPreferences(): Preferences {
     logLevel: 'info',
     uiState: defaultUiState58(),
     engine60: { ...DEFAULT_ENGINE_SETTINGS60 },
+    curvePresets61: [],
+    effectPresets61: [],
+    motionPresets61: [],
   };
 }
 
@@ -414,6 +459,230 @@ function bindingKey(b: KeyBinding): string {
   return `${b.mod ? 'M' : ''}${b.shift ? 'S' : ''}${b.alt ? 'A' : ''}:${b.code}`;
 }
 
+function validateCurvePoints61(input: unknown, where: string): { x: number; y: number }[] {
+  if (!Array.isArray(input) || input.length < 2 || input.length > 32) {
+    throw new PreferencesError(`${where}: منحنى يحتاج 2..32 نقطة`);
+  }
+  const pts = input.map((entry, i) => {
+    const rec = asRecord(entry, `${where}[${i}]`);
+    exactKeys(rec, ['x', 'y'], `${where}[${i}]`);
+    for (const key of ['x', 'y'] as const) {
+      const v = rec[key];
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) {
+        throw new PreferencesError(`${where}[${i}].${key} بين 0 و1`);
+      }
+    }
+    return { x: rec.x as number, y: rec.y as number };
+  });
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i]!.x <= pts[i - 1]!.x) {
+      throw new PreferencesError(`${where}: قيم x يجب أن تتزايد بصرامة`);
+    }
+  }
+  return pts;
+}
+
+export function validateCurvePresets61(input: unknown): CurvePreset61[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > PREF_LIMITS.maxCurvePresets61) {
+    throw new PreferencesError('preferences.curvePresets61 قائمة كبيرة أو غير صالحة');
+  }
+  const out: CurvePreset61[] = [];
+  const seen = new Set<string>();
+  input.forEach((entry, i) => {
+    const where = `preferences.curvePresets61[${i}]`;
+    const rec = asRecord(entry, where);
+    exactKeys(rec, ['name', 'curves'], where);
+    if (typeof rec.name !== 'string') {
+      throw new PreferencesError(`${where}.name يجب أن يكون نصاً`);
+    }
+    const name = rec.name.trim();
+    if (name.length === 0 || name.length > PREF_LIMITS.maxCurvePresetNameLength
+      || CONTROL_OR_BIDI.test(name)) {
+      throw new PreferencesError(`${where}.name غير صالح`);
+    }
+    const folded = name.toLocaleLowerCase();
+    if (seen.has(folded)) throw new PreferencesError(`اسم إعداد منحنيات مكرر: ${name}`);
+    seen.add(folded);
+    const curvesRec = asRecord(rec.curves, `${where}.curves`);
+    exactKeys(curvesRec, ['master', 'red', 'green', 'blue'], `${where}.curves`);
+    out.push({
+      name,
+      curves: {
+        master: validateCurvePoints61(curvesRec.master, `${where}.curves.master`),
+        red: validateCurvePoints61(curvesRec.red, `${where}.curves.red`),
+        green: validateCurvePoints61(curvesRec.green, `${where}.curves.green`),
+        blue: validateCurvePoints61(curvesRec.blue, `${where}.curves.blue`),
+      },
+    });
+  });
+  return out;
+}
+
+/** Save (or replace by name) a curve preset; returns new preferences. */
+export function saveCurvePreset61(
+  prefs: Preferences, rawName: string, curves: GradeCurves,
+): Preferences {
+  const name = rawName.trim();
+  if (name.length === 0 || name.length > PREF_LIMITS.maxCurvePresetNameLength
+    || CONTROL_OR_BIDI.test(name)) {
+    throw new PreferencesError('اسم إعداد المنحنيات غير صالح');
+  }
+  const next = clonePreferences(prefs);
+  const existing = next.curvePresets61.findIndex(
+    (p) => p.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  const preset: CurvePreset61 = { name, curves: clone(curves) };
+  if (existing >= 0) next.curvePresets61[existing] = preset;
+  else {
+    if (next.curvePresets61.length >= PREF_LIMITS.maxCurvePresets61) {
+      throw new PreferencesError(
+        `الحد الأقصى ${PREF_LIMITS.maxCurvePresets61} إعداد منحنيات محفوظاً`);
+    }
+    next.curvePresets61.push(preset);
+  }
+  next.curvePresets61 = validateCurvePresets61(next.curvePresets61);
+  return next;
+}
+
+export function deleteCurvePreset61(prefs: Preferences, name: string): Preferences {
+  const next = clonePreferences(prefs);
+  next.curvePresets61 = next.curvePresets61.filter((p) => p.name !== name);
+  return next;
+}
+
+const EFFECT_GROUP_KEYS61 = [
+  'blur', 'sharpen', 'glow', 'grain', 'chromatic', 'pixelate',
+  'directionalBlur', 'lens', 'noise', 'distortion', 'effectOrder',
+];
+
+export function validateEffectPresets61(input: unknown): EffectPreset61[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > PREF_LIMITS.maxEffectPresets61) {
+    throw new PreferencesError('preferences.effectPresets61 قائمة كبيرة أو غير صالحة');
+  }
+  const out: EffectPreset61[] = [];
+  const seen = new Set<string>();
+  input.forEach((entry, i) => {
+    const where = `preferences.effectPresets61[${i}]`;
+    const rec = asRecord(entry, where);
+    exactKeys(rec, ['name', 'effects'], where);
+    if (typeof rec.name !== 'string') {
+      throw new PreferencesError(`${where}.name يجب أن يكون نصاً`);
+    }
+    const name = rec.name.trim();
+    if (name.length === 0 || name.length > PREF_LIMITS.maxEffectPresetNameLength
+      || CONTROL_OR_BIDI.test(name)) {
+      throw new PreferencesError(`${where}.name غير صالح`);
+    }
+    const folded = name.toLocaleLowerCase();
+    if (seen.has(folded)) throw new PreferencesError(`اسم مجموعة مؤثرات مكرر: ${name}`);
+    seen.add(folded);
+    const fxRec = asRecord(rec.effects, `${where}.effects`);
+    for (const key of Object.keys(fxRec)) {
+      if (!EFFECT_GROUP_KEYS61.includes(key)) {
+        throw new PreferencesError(`${where}.effects.${key} غير معروف`);
+      }
+    }
+    const errs = validateClipEffects(rec.effects);
+    if (errs.length) {
+      throw new PreferencesError(`${where}.effects غير صالح: ${errs[0]}`);
+    }
+    out.push({ name, effects: cloneClipEffects61(rec.effects as ClipEffects) });
+  });
+  return out;
+}
+
+/** Save (or replace by name) an effect preset; returns new preferences. */
+export function saveEffectPreset61(
+  prefs: Preferences, rawName: string, effects: ClipEffects,
+): Preferences {
+  const name = rawName.trim();
+  if (name.length === 0 || name.length > PREF_LIMITS.maxEffectPresetNameLength
+    || CONTROL_OR_BIDI.test(name)) {
+    throw new PreferencesError('اسم مجموعة المؤثرات غير صالح');
+  }
+  const next = clonePreferences(prefs);
+  const existing = next.effectPresets61.findIndex(
+    (p) => p.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  const preset: EffectPreset61 = { name, effects: cloneClipEffects61(effects) };
+  if (existing >= 0) next.effectPresets61[existing] = preset;
+  else {
+    if (next.effectPresets61.length >= PREF_LIMITS.maxEffectPresets61) {
+      throw new PreferencesError(
+        `الحد الأقصى ${PREF_LIMITS.maxEffectPresets61} مجموعة مؤثرات محفوظة`);
+    }
+    next.effectPresets61.push(preset);
+  }
+  next.effectPresets61 = validateEffectPresets61(next.effectPresets61);
+  return next;
+}
+
+export function deleteEffectPreset61(prefs: Preferences, name: string): Preferences {
+  const next = clonePreferences(prefs);
+  next.effectPresets61 = next.effectPresets61.filter((p) => p.name !== name);
+  return next;
+}
+
+export function validateMotionPresets61(input: unknown): MotionPreset61[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > PREF_LIMITS.maxMotionPresets61) {
+    throw new PreferencesError('preferences.motionPresets61 قائمة كبيرة أو غير صالحة');
+  }
+  if (JSON.stringify(input).length > MOTION_PRESET_LIMITS61.maxSerializedBytes) {
+    throw new PreferencesError('preferences.motionPresets61 أكبر من الحد المسموح');
+  }
+  const out: MotionPreset61[] = [];
+  const seen = new Set<string>();
+  input.forEach((entry, i) => {
+    const where = `preferences.motionPresets61[${i}]`;
+    const errs = validateMotionPreset61(entry, where);
+    if (errs.length) throw new PreferencesError(errs[0]!);
+    const preset = clone(entry) as MotionPreset61;
+    preset.name = preset.name.trim();
+    if (CONTROL_OR_BIDI.test(preset.name)) {
+      throw new PreferencesError(`${where}.name غير صالح`);
+    }
+    const folded = preset.name.toLocaleLowerCase();
+    if (seen.has(folded)) {
+      throw new PreferencesError(`اسم قالب حركة مكرر: ${preset.name}`);
+    }
+    seen.add(folded);
+    out.push(preset);
+  });
+  return out;
+}
+
+/** Save (or replace by name) a custom motion preset; new preferences. */
+export function saveMotionPreset61(
+  prefs: Preferences, preset: MotionPreset61,
+): Preferences {
+  const name = preset.name.trim();
+  if (name.length === 0 || name.length > PREF_LIMITS.maxMotionPresetNameLength
+    || CONTROL_OR_BIDI.test(name)) {
+    throw new PreferencesError('اسم قالب الحركة غير صالح');
+  }
+  const next = clonePreferences(prefs);
+  const existing = next.motionPresets61.findIndex(
+    (p) => p.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  const entry: MotionPreset61 = { ...clone(preset), name };
+  if (existing >= 0) next.motionPresets61[existing] = entry;
+  else {
+    if (next.motionPresets61.length >= PREF_LIMITS.maxMotionPresets61) {
+      throw new PreferencesError(
+        `الحد الأقصى ${PREF_LIMITS.maxMotionPresets61} قالب حركة محفوظاً`);
+    }
+    next.motionPresets61.push(entry);
+  }
+  next.motionPresets61 = validateMotionPresets61(next.motionPresets61);
+  return next;
+}
+
+export function deleteMotionPreset61(prefs: Preferences, name: string): Preferences {
+  const next = clonePreferences(prefs);
+  next.motionPresets61 = next.motionPresets61.filter((p) => p.name !== name);
+  return next;
+}
+
 export function validatePreferences(
   input: unknown, opts: ValidatePreferencesOptions = {},
 ): Preferences {
@@ -424,6 +693,9 @@ export function validatePreferences(
     ...('logLevel' in obj ? ['logLevel'] : []),
     ...('uiState' in obj ? ['uiState'] : []),
     ...('engine60' in obj ? ['engine60'] : []),
+    ...('curvePresets61' in obj ? ['curvePresets61'] : []),
+    ...('effectPresets61' in obj ? ['effectPresets61'] : []),
+    ...('motionPresets61' in obj ? ['motionPresets61'] : []),
   ], 'preferences');
   const uiState = validateUiState58(obj.uiState);
   const engineResult = validateEngineSettings60(obj.engine60 ?? {});
@@ -526,6 +798,9 @@ export function validatePreferences(
     shortcuts,
     uiState,
     engine60,
+    curvePresets61: validateCurvePresets61(obj.curvePresets61),
+    effectPresets61: validateEffectPresets61(obj.effectPresets61),
+    motionPresets61: validateMotionPresets61(obj.motionPresets61),
   };
 }
 
@@ -544,19 +819,43 @@ function uiIdList58(value: unknown, max: number, where: string): string[] {
   return out;
 }
 
+/** 6.1: "tab:group" ids for the five Inspector tabs. Strict: a known
+ *  tab, a lowercase group id, at most 32 entries, no duplicates. */
+const INSPECTOR_GROUP61 =
+  /^(basic|appearance|motion|color|advanced):[a-z][a-z0-9-]{0,31}$/;
+function inspectorGroups61(value: unknown): string[] | null {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length > 32) {
+    throw new PreferencesError(
+      'preferences.uiState.inspectorGroups قائمة كبيرة أو غير صالحة');
+  }
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !INSPECTOR_GROUP61.test(entry)) {
+      throw new PreferencesError(
+        'preferences.uiState.inspectorGroups يحتوي معرّفاً غير صالح');
+    }
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out;
+}
+
 export function validateUiState58(input: unknown): UiState58 {
   if (input === undefined) return defaultUiState58();
   const obj = asRecord(input, 'preferences.uiState');
-  // inspectorTab (6.0.1) is optional on read: files written before it
-  // must keep loading (default 'basic'), unknown keys still rejected.
-  const withTab = { inspectorTab: 'basic', ...obj };
+  // inspectorTab (6.0.1) and inspectorGroups (6.1) are optional on
+  // read: files written before them must keep loading (defaults
+  // 'basic' / null), unknown keys still rejected.
+  const withTab = { inspectorTab: 'basic', inspectorGroups: null, ...obj };
   exactKeys(withTab, [
     'theme', 'locale', 'density', 'motion', 'bannerDismissed', 'favorites',
     'recentItems', 'paletteRecent', 'inspectorSections', 'inspectorTab',
+    'inspectorGroups',
     'libraryView',
     'librarySort', 'drawerWidth', 'startScreen', 'onboardingSeen',
   ], 'preferences.uiState');
   obj.inspectorTab = withTab.inspectorTab;
+  obj.inspectorGroups = withTab.inspectorGroups;
   const oneOf = <T extends string>(v: unknown, allowed: readonly T[], where: string): T => {
     if (!allowed.includes(v as T)) throw new PreferencesError(`${where} غير صالح`);
     return v as T;
@@ -582,6 +881,7 @@ export function validateUiState58(input: unknown): UiState58 {
     inspectorTab: oneOf(obj.inspectorTab,
       ['basic', 'appearance', 'motion', 'color', 'advanced'] as const,
       'preferences.uiState.inspectorTab'),
+    inspectorGroups: inspectorGroups61(obj.inspectorGroups),
     libraryView: oneOf(obj.libraryView, ['grid', 'list'] as const, 'preferences.uiState.libraryView'),
     librarySort: obj.librarySort,
     drawerWidth: obj.drawerWidth === 0 ? 0

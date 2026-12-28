@@ -26,7 +26,7 @@ import {
 } from '../core/effects.js';
 import {
   MOTION_PRESETS, TEXT_FILTER_PRESETS, defaultClipEffects,
-  defaultSkewQuad, defaultTextFilters, generateMotionPreset,
+  defaultSkewQuad, defaultTextFilters,
   normalizeClipEffects, normalizeSkewQuad, normalizeTextFilters,
   type ClipEffects,
 } from '../core/fx51.js';
@@ -45,9 +45,13 @@ import {
   upsertUserTemplate51, userTemplateRecord51,
 } from '../core/tools51.js';
 import {
-  addElementClip, mutateProject51, setClipKeyframes, setClipTransition,
-  updateClipProps, type ClipPatch,
+  addElementClip, mutateProject51, setCamera, setClipKeyframes,
+  setClipTransition, updateClipProps, type ClipPatch,
 } from '../core/timeline.js';
+import {
+  applyMotionPresetToCamera61, applyMotionPresetToClip61,
+  defaultMotionBlur61, normalizeMotionBlur61,
+} from '../core/motion61.js';
 import { templateFromClips, type TemplateData } from '../core/templates.js';
 import {
   applyBulkClipPatch59, bulkApplicable, type BulkResult,
@@ -1180,7 +1184,7 @@ export class Features51 {
         this.patch(clip, 'مؤثرات المقطع', { effects: next });
       const details = el('details', 'advanced51');
       details.open = Boolean(clip.effects);
-      details.append(el('summary', undefined, 'مؤثرات المقطع: تمويه/حدة/توهج/حبيبات/لوني/بكسلة'));
+      details.append(el('summary', undefined, 'مؤثرات المقطع: تمويه/حدة/توهج/حبيبات/لوني/بكسلة/اتجاهي/عدسة/ضجيج/تشويه'));
       const rows: [string, boolean, number, number, number, (on: boolean, v: number) => ClipEffects][] = [
         ['تمويه', fx.blur.enabled, fx.blur.radiusPx, 0, 48,
           (on, v) => ({ ...fx, blur: { enabled: on, radiusPx: v } })],
@@ -1194,6 +1198,23 @@ export class Features51 {
           (on, v) => ({ ...fx, chromatic: { ...fx.chromatic, enabled: on, shiftPx: v } })],
         ['بكسلة', fx.pixelate.enabled, fx.pixelate.blockSizePx, 1, 64,
           (on, v) => ({ ...fx, pixelate: { enabled: on, blockSizePx: Math.max(1, Math.round(v)) } })],
+        ['تمويه اتجاهي', fx.directionalBlur?.enabled ?? false,
+          fx.directionalBlur?.distancePx ?? 12, 0, 64,
+          (on, v) => ({ ...fx, directionalBlur: {
+            enabled: on, angleDeg: fx.directionalBlur?.angleDeg ?? 0, distancePx: v } })],
+        ['تشوه العدسة', fx.lens?.enabled ?? false, fx.lens?.strength ?? 0.35, -1, 1,
+          (on, v) => ({ ...fx, lens: {
+            enabled: on, strength: v, zoom: fx.lens?.zoom ?? 1 } })],
+        ['ضجيج', fx.noise?.enabled ?? false, fx.noise?.amount ?? 0.25, 0, 1,
+          (on, v) => ({ ...fx, noise: {
+            enabled: on, amount: v, sizePx: fx.noise?.sizePx ?? 1,
+            seed: fx.noise?.seed ?? 987654321,
+            monochrome: fx.noise?.monochrome ?? true } })],
+        ['تشويه', fx.distortion?.enabled ?? false, fx.distortion?.amount ?? 8, -64, 64,
+          (on, v) => ({ ...fx, distortion: {
+            enabled: on, mode: fx.distortion?.mode ?? 'wave', amount: v,
+            wavelengthPx: fx.distortion?.wavelengthPx ?? 96,
+            angleDeg: fx.distortion?.angleDeg ?? 0 } })],
       ];
       for (const [label, on, value, min, max, make] of rows) {
         const wrap = el('div', 'fx51-row');
@@ -1204,12 +1225,26 @@ export class Features51 {
           setFx(make(check.checked, value));
           window.setTimeout(() => host.render(), 0);
         });
+        // 6.1: per-effect reset to neutral + off (one undoable patch),
+        // disabled exactly when already neutral and off.
+        const neutral = min < 0 ? 0 : min;
+        wrap.dataset.label61 = label;
+        wrap.dataset.default61 = String(neutral);
+        const reset = el('button', 'insp61-reset', '⟲');
+        reset.type = 'button';
+        reset.setAttribute('aria-label', `إعادة ضبط: ${label}`);
+        reset.title = 'إعادة هذا المؤثر إلى الحياد وإطفاؤه (قابل للتراجع)';
+        reset.disabled = !on && Math.abs(value - neutral) < 1e-9;
+        reset.addEventListener('click', () => {
+          setFx(make(false, neutral));
+          window.setTimeout(() => host.render(), 0);
+        });
         wrap.append(check, this.slider(label, value, min, max,
-          max > 10 ? 0.5 : 0.01, (v) => setFx(make(true, v))));
+          max > 10 ? 0.5 : 0.01, (v) => setFx(make(true, v))), reset);
         details.append(wrap);
       }
       details.append(el('p', 'feature-note',
-        'كي فريم المؤثرات من مساحة الحركة (fxBlur…fxPixelate). المعاينة مخفّضة الدقة عند الحاجة للسلاسة؛ التصدير كامل.'));
+        'كي فريم المؤثرات من مساحة الحركة. الترتيب والنسخ والمجموعات والظلال في تبويب المظهر. المعاينة مخفّضة الدقة عند الحاجة للسلاسة؛ التصدير كامل.'));
       root.append(details);
     }
 
@@ -1489,7 +1524,10 @@ export class Features51 {
       root.append(details);
     }
 
-    // Motion/camera presets.
+    // Motion/camera presets. Clip presets write editable clip
+    // keyframes; camera presets write editable camera tracks starting
+    // at this clip (6.1: previously camera presets also landed on the
+    // clip, contradicting their documented target).
     if (clip.kind !== 'caption' && clip.kind !== 'adjustment') {
       const details = el('details', 'advanced51');
       details.append(el('summary', undefined, 'قوالب حركة وكاميرا جاهزة (قابلة للتحرير)'));
@@ -1497,26 +1535,57 @@ export class Features51 {
       for (const preset of MOTION_PRESETS) {
         row.append(panelButton(preset.labelAr, preset.descriptionAr, () => {
           const s = seqOf(host);
-          const tracks = generateMotionPreset(preset.id, {
-            durationFrames: clipDurationFrames(clip),
-            width: s.width, height: s.height,
-          });
-          const baseX = clip.transform.x; const baseY = clip.transform.y;
-          const position = tracks.position.map((kf) => ({
-            ...kf,
-            value: Array.isArray(kf.value)
-              ? [baseX + (kf.value[0] ?? 0), baseY + (kf.value[1] ?? 0)]
-              : kf.value,
-          }));
+          if (preset.target === 'camera') {
+            host.run(`قالب كاميرا: ${preset.labelAr}`, (st) =>
+              setCamera(st, applyMotionPresetToCamera61(
+                s.camera, preset.id, clip.startFrame,
+                clipDurationFrames(clip), s.width, s.height)));
+            return;
+          }
           host.run(`قالب حركة: ${preset.labelAr}`, (st) =>
             setClipKeyframes(st, clip.id, {
               ...(clip.keyframes ?? {}),
-              position, scale: tracks.scale, rotation: tracks.rotation,
+              ...applyMotionPresetToClip61(
+                clip, preset.id, clipDurationFrames(clip),
+                s.width, s.height),
             }));
         }));
       }
       details.append(row);
       root.append(details);
+
+      // 6.1 temporal motion blur (pinned to the Motion tab).
+      const mb = normalizeMotionBlur61(clip.motionBlur ?? defaultMotionBlur61());
+      const mbDetails = el('details', 'advanced51');
+      mbDetails.dataset.tab60 = 'motion';
+      mbDetails.dataset.group60 = 'motion-blur';
+      mbDetails.open = mb.enabled;
+      mbDetails.append(el('summary', undefined,
+        'التمويه الحركي Motion Blur (زمني حقيقي)'));
+      const setMb = (patch: Partial<typeof mb>) => {
+        this.patch(clip, 'التمويه الحركي', {
+          motionBlur: normalizeMotionBlur61({ ...mb, ...patch }),
+        }, `motionblur:${clip.id}`);
+      };
+      const mbGrid = el('div', 'field-grid');
+      mbGrid.append(checkInput('تفعيل التمويه الحركي', mb.enabled, (v) => {
+        setMb({ enabled: v });
+        window.setTimeout(() => host.render(), 0);
+      }));
+      mbDetails.append(
+        mbGrid,
+        this.slider('زاوية الغالق ° (القوة)', mb.shutterAngleDeg, 0, 360, 5,
+          (v) => setMb({ shutterAngleDeg: v, enabled: true }),
+          (v) => `${Math.round(v)}°`),
+        this.slider('عينات زمنية', mb.samples, 2, 32, 1,
+          (v) => setMb({ samples: Math.round(v), enabled: true }),
+          (v) => `${Math.round(v)}`),
+        el('p', 'feature-note',
+          'يُعاد تقييم العنصر عند أزمنة فرعية حول الإطار ويُدمج بمتوسط: '
+          + 'المتحرك بسرعة يتموّه باتجاه حركته والثابت يبقى حاداً. '
+          + 'المعاينة بحد أقصى 8 عينات والتصدير بالعدد الكامل.'),
+      );
+      root.append(mbDetails);
     }
 
     // 5.4 unified inspector (Transform/Opacity/Crop/Effects/Color/Audio/
