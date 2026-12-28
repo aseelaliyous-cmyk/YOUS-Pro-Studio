@@ -1255,6 +1255,31 @@ export class Compositor {
    *  by mbScale (= 1/sampleCount) instead of compositing over dst.
    *  Returns true when the source is missing. */
   private tileCanvas: HTMLCanvasElement | null = null;
+  /** Tile raster reuse: one canvas per size (resizing a canvas
+   *  reallocates its backing store — with 16/25 tiles per frame that
+   *  was the dominant tile cost), plus a bounded cache of finished
+   *  rasters for unchanged tiles (paused preview, static content,
+   *  repeated export frames). Keyed by every input that affects the
+   *  raster, so a hit is pixel-identical. `tileCacheEnabled=false`
+   *  restores the pre-optimization path for A/B measurement. */
+  tileCacheEnabled = true;
+  private tileCanvasPool = new Map<string, HTMLCanvasElement>();
+  private tileRasterCache = new Map<string, {
+    canvas: HTMLCanvasElement; boxW: number; boxH: number;
+  }>();
+  private tileSourceIds = new WeakMap<object, number>();
+  private tileSourceSeq = 0;
+  tileCacheStats = { hits: 0, misses: 0 };
+
+  private tileSourceId(src: TexImageSource | null): number {
+    if (!src || typeof src !== 'object') return 0;
+    let id = this.tileSourceIds.get(src as object);
+    if (!id) {
+      id = ++this.tileSourceSeq;
+      this.tileSourceIds.set(src as object, id);
+    }
+    return id;
+  }
 
   /**
    * Advanced Tile Composer raster: one tile painted in its local space
@@ -1285,10 +1310,69 @@ export class Compositor {
           Math.abs(shadow.offsetYPx))) * ratio
         : 0,
     )) + 2;
-    if (!this.tileCanvas) this.tileCanvas = document.createElement('canvas');
-    const c = this.tileCanvas;
-    c.width = Math.min(4096, Math.ceil(tileW + pad * 2));
-    c.height = Math.min(4096, Math.ceil(tileH + pad * 2));
+    const rasterW = Math.min(4096, Math.ceil(tileW + pad * 2));
+    const rasterH = Math.min(4096, Math.ceil(tileH + pad * 2));
+    // Cache key: geometry/style + content identity. Media layers key
+    // on the source frame (a playing video misses, a paused/static
+    // tile hits); generated layers key on their cached source canvas
+    // identity (text/motion/background rasters are already cached
+    // upstream, so identity changes exactly when pixels change).
+    // Playing-video tiles change every frame: caching them only
+    // churns allocations. They use the size pool instead; static
+    // content (text/color/motion/background/image/empty) is cached.
+    const cacheable = geo.contentType !== 'media'
+      || (layer.kind === 'media' && layer.assetKind === 'image') || !src;
+    let cacheKey = '';
+    if (this.tileCacheEnabled && cacheable) {
+      cacheKey = [
+        layer.clipId, rasterW, rasterH,
+        Math.round(tileW * 10), Math.round(tileH * 10),
+        geo.contentType, JSON.stringify(geo),
+        this.tileSourceId(src),
+        layer.kind === 'media' ? Math.round((layer.sourceFrame ?? 0) * 10) : '',
+        layer.kind === 'motion' || layer.kind === 'background'
+          || layer.kind === 'vfx' || layer.kind === 'particles'
+          ? Math.round((layer.progress ?? 0) * 240) : '',
+      ].join('|');
+      const hit = this.tileRasterCache.get(cacheKey);
+      if (hit) {
+        this.tileCacheStats.hits++;
+        // Refresh LRU order.
+        this.tileRasterCache.delete(cacheKey);
+        this.tileRasterCache.set(cacheKey, hit);
+        return hit;
+      }
+      this.tileCacheStats.misses++;
+    }
+    let c: HTMLCanvasElement;
+    if (this.tileCacheEnabled && cacheable) {
+      // Dedicated canvas: the finished raster is retained in cache,
+      // so it must not be the shared/pooled scratch canvas.
+      c = document.createElement('canvas');
+      c.width = rasterW;
+      c.height = rasterH;
+    } else if (this.tileCacheEnabled) {
+      // Size pool: same-size tiles across frames reuse the canvas
+      // without the reallocating width/height assignment.
+      const poolKey = `${rasterW}x${rasterH}`;
+      let pooled = this.tileCanvasPool.get(poolKey);
+      if (!pooled) {
+        pooled = document.createElement('canvas');
+        pooled.width = rasterW;
+        pooled.height = rasterH;
+        if (this.tileCanvasPool.size >= 12) {
+          const oldest = this.tileCanvasPool.keys().next().value;
+          if (oldest !== undefined) this.tileCanvasPool.delete(oldest);
+        }
+        this.tileCanvasPool.set(poolKey, pooled);
+      }
+      c = pooled;
+    } else {
+      if (!this.tileCanvas) this.tileCanvas = document.createElement('canvas');
+      c = this.tileCanvas;
+      c.width = rasterW;
+      c.height = rasterH;
+    }
     const ctx = c.getContext('2d')!;
     ctx.clearRect(0, 0, c.width, c.height);
     const radius = Math.min(geo.radiusPx * ratio, tileW / 2, tileH / 2);
@@ -1351,11 +1435,21 @@ export class Compositor {
       ctx.stroke();
       ctx.restore();
     }
-    return {
+    const result = {
       canvas: c,
       boxW: c.width / Math.max(0.01, ratioX),
       boxH: c.height / Math.max(0.01, ratioY),
     };
+    if (this.tileCacheEnabled && cacheKey) {
+      this.tileRasterCache.set(cacheKey, result);
+      // Bounded: 96 rasters (25 tiles x a few frames of history).
+      while (this.tileRasterCache.size > 96) {
+        const oldest = this.tileRasterCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.tileRasterCache.delete(oldest);
+      }
+    }
+    return result;
   }
 
   /** Layer copy for the generic draw after tile rasterization: box and

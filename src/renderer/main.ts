@@ -123,6 +123,7 @@ import {
 } from './ui59-transform.js';
 import {
   classifyDrop59, DROP_MIME59, makeDraggable59, parseDrop59,
+  setLibraryPointerDropHandler,
   type DropPayload59,
 } from './ui59-drop.js';
 import { BROWSER_DRAG_MIME } from './ui54-browser.js';
@@ -137,8 +138,12 @@ import {
 import { Features51 } from './features51.js';
 import { TilesUi } from './tilesUi.js';
 import {
+  defaultTileContentTransform, makeTile as makeTileCore,
+  makeTileComposer as makeTileComposerCore,
   mergeTiles as mergeTilesCore, splitTile as splitTileCore,
-  type TileComposer,
+  tileCountRects as tileCountRectsCore,
+  tileGridRects as tileGridRectsCore,
+  type Tile, type TileComposer,
 } from '../core/tiles.js';
 import { Features52 } from './features52.js';
 import {
@@ -2052,6 +2057,21 @@ function renderPreview(): void {
   }
 }
 
+/** Export/snapshot compositor: a SOFTWARE WebGL2 renderer (SwiftShader
+ *  and friends) silently produced all-black frames at 2560x1440 and
+ *  3840x2160 in verification, while Canvas2D rendered them correctly.
+ *  Export correctness beats speed: software GL exports via Canvas2D.
+ *  Hardware WebGL2 and the live preview are unchanged. */
+function makeExportCompositor(canvas: HTMLCanvasElement): Compositor {
+  const probe = new Compositor(canvas);
+  if (probe.mode === 'webgl2' && probe.gpuInfo().kind === 'software') {
+    probe.dispose();
+    return new Compositor(document.createElement('canvas'),
+      { forceCanvas2d: true });
+  }
+  return probe;
+}
+
 /** Full-resolution snapshot of the program frame, saved through main. */
 async function snapshotFrame(): Promise<void> {
   if (!yous) { setStatus('اللقطة تحتاج تطبيق Electron', true); return; }
@@ -2063,7 +2083,7 @@ async function snapshotFrame(): Promise<void> {
       if (layer.kind === 'shape') await ensureShapeImage(layer.shape.catalogId);
     }
     const offscreen = document.createElement('canvas');
-    const snap = new Compositor(offscreen);
+    const snap = makeExportCompositor(offscreen);
     snap.resize(s.width, s.height);
     const sources = new Map<string, TexImageSource | null>();
     for (const layer of scene.layers) {
@@ -5016,11 +5036,51 @@ function applyFontDrop59(
   }));
 }
 
-function handleLibraryDrop59(payload: DropPayload59, hit: Hit | null): void {
+/**
+ * Resolve the clip an apply-item (transition/effect/animation/font)
+ * lands on: the clip under the point, else — dropped on a boundary
+ * between two clips or just beside one — the next clip on that track
+ * (a transition belongs to the clip that starts at the boundary),
+ * else the previous clip, else any clip under the frame on another
+ * track. This was the transition-drop failure: dropping exactly on
+ * the cut (the natural target) hit no clip and was refused.
+ */
+function resolveDropClip59(hit: Hit | null): Hit | null {
+  if (!hit) return hit;
+  if (hit.clip) {
+    // Dropped on/near the boundary at this clip's end: a transition
+    // belongs to the clip that STARTS at the boundary, not this one.
+    const end = clipEndFrame(hit.clip);
+    if (Math.abs(hit.frame - end) <= 3) {
+      const next = hit.track.clips.find((c) => c.startFrame === end);
+      if (next) return { ...hit, clip: next };
+    }
+    return hit;
+  }
+  const frame = Math.max(0, Math.round(hit.frame));
+  const sorted = [...hit.track.clips]
+    .sort((a, b) => a.startFrame - b.startFrame);
+  const next = sorted.find((c) => c.startFrame >= frame);
+  const prev = [...sorted].reverse()
+    .find((c) => clipEndFrame(c) <= frame + 1);
+  const clip = next ?? prev;
+  if (clip) return { ...hit, clip };
+  for (const [trackIndex, track] of seq().tracks.entries()) {
+    const under = track.clips.find(
+      (c) => frame >= c.startFrame && frame < clipEndFrame(c));
+    if (under) return { track, trackIndex, clip: under, frame };
+  }
+  return hit;
+}
+
+function handleLibraryDrop59(payload: DropPayload59, rawHit: Hit | null): void {
+  const action0 = classifyDrop59(payload);
+  const hit = action0 === 'apply-clip' || payload.source === 'font'
+    ? resolveDropClip59(rawHit) : rawHit;
   const frame = hit ? Math.max(0, Math.round(hit.frame))
     : store.state.session.playheadFrame;
   const trackId = hit?.track.kind === 'video' ? hit.track.id : undefined;
-  const action = classifyDrop59(payload);
+  const action = action0;
   if (hit?.track.locked && action !== 'layout') {
     setStatus(
       `المسار «${hit.track.name}» مقفل — افتح قفله أو أفلت على مسار آخر`, true);
@@ -5074,6 +5134,12 @@ function handleLibraryDrop59(payload: DropPayload59, hit: Hit | null): void {
     case 'tiles':
       tilesUi.applyDropRef(payload.ref, frame, trackId);
       return;
+    case 'montage':
+      // Builds a whole sequence from library media: dropping opens
+      // the same options dialog as clicking (real function, no fake).
+      setPlayhead(frame);
+      features51.openMontageModal(payload.ref === 'kenburns');
+      return;
     case 'browser': {
       const item = features52.browserItemById59(payload.ref);
       if (!item) { setStatus('عنصر المكتبة غير معروف', true); return; }
@@ -5115,6 +5181,69 @@ ui.canvas.addEventListener('drop', (ev) => {
   const rect = ui.canvas.getBoundingClientRect();
   const hit = hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
   handleLibraryDrop59(payload, hit);
+});
+
+/** Hit from client coords anywhere over the timeline panel (track
+ *  headers/ruler included), clamped into the track area. */
+function timelineHitFromClient59(clientX: number, clientY: number): Hit | null {
+  const panel = document.getElementById('timeline-panel');
+  const canvasRect = ui.canvas.getBoundingClientRect();
+  const panelRect = panel?.getBoundingClientRect();
+  if (panelRect && (clientX < panelRect.left || clientX > panelRect.right
+    || clientY < panelRect.top || clientY > panelRect.bottom)) {
+    return null;
+  }
+  const x = Math.max(0, Math.min(canvasRect.width, clientX - canvasRect.left));
+  const totalHeight = timelineHeight();
+  const y = Math.max(RULER_H + 1,
+    Math.min(totalHeight - 1, clientY - canvasRect.top));
+  return hitTest(x, y);
+}
+
+// Pointer-drag from the library (mouse threshold / touch long-press):
+// the reliable path when HTML5 drag does not start (button+canvas
+// cards, touch). Same indicator + same apply path as HTML5 drop.
+setLibraryPointerDropHandler((payload, clientX, clientY, phase) => {
+  if (phase === 'cancel') {
+    hideDropIndicator59();
+    return false;
+  }
+  const hit = timelineHitFromClient59(clientX, clientY);
+  if (phase === 'move') {
+    if (hit) {
+      const resolved = resolveDropClip59(hit);
+      showDropIndicator59(resolved, Boolean(resolved?.clip)
+        && classifyDrop59(payload) !== 'create');
+    } else {
+      hideDropIndicator59();
+    }
+    return Boolean(hit);
+  }
+  hideDropIndicator59();
+  if (!hit) return false;
+  handleLibraryDrop59(payload, hit);
+  return true;
+});
+
+// HTML5 drop anywhere on the timeline panel, not only the exact
+// canvas pixels (headers/ruler/edges are natural drop targets).
+const timelinePanel59 = document.getElementById('timeline-panel');
+timelinePanel59?.addEventListener('dragover', (ev) => {
+  if (!ev.dataTransfer?.types.some((t) => DROP_TYPES59.includes(t))) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = 'copy';
+  const hit = timelineHitFromClient59(ev.clientX, ev.clientY);
+  if (hit) showDropIndicator59(resolveDropClip59(hit), Boolean(hit.clip));
+});
+timelinePanel59?.addEventListener('drop', (ev) => {
+  if ((ev.target as HTMLElement) === ui.canvas) return; // canvas handler
+  const payload = dropPayloadFrom59(ev.dataTransfer);
+  hideDropIndicator59();
+  if (!payload) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  handleLibraryDrop59(
+    payload, timelineHitFromClient59(ev.clientX, ev.clientY));
 });
 
 // drop OS files anywhere on the window -> main imports them via webUtils paths
@@ -5493,7 +5622,9 @@ async function openProject(): Promise<void> {
     if (store.dirty && !window.confirm(ui54Locale === 'en'
     ? 'There are unsaved changes. Open the project and discard them?' : 'هناك تغييرات غير محفوظة. فتح المشروع وتركها؟')) return;
     currentProjectFileName = result.fileName ?? null;
-    loadProject(result.project, `فُتح ${result.fileName ?? 'المشروع'}`);
+    loadProject(result.project, result.recoveredFromBackup
+      ? `الملف الأساسي تالف — استُرد المشروع من النسخة الاحتياطية .bak (${result.fileName ?? 'المشروع'})`
+      : `فُتح ${result.fileName ?? 'المشروع'}`);
   } catch (e) {
     setStatus(`فشل الفتح: ${errText(e)}`, true);
   }
@@ -5825,7 +5956,7 @@ async function streamExport(jobId: string): Promise<void> {
   streamingExports.add(jobId);
   const exportPool = new MediaPool(() => false, () => false); // originals only
   const offscreen = document.createElement('canvas');
-  const renderer = new Compositor(offscreen);
+  const renderer = makeExportCompositor(offscreen);
   try {
     await ensureFonts();
     renderer.resize(pending.width, pending.height);
@@ -7972,7 +8103,9 @@ if (!yous) {
   yous.onOpenExternalProject((result) => {
     if (result.canceled || !result.project) return;
     currentProjectFileName = result.fileName ?? null;
-    loadProject(result.project, `فُتح ${result.fileName ?? 'المشروع'}`);
+    loadProject(result.project, result.recoveredFromBackup
+      ? `الملف الأساسي تالف — استُرد المشروع من النسخة الاحتياطية .bak (${result.fileName ?? 'المشروع'})`
+      : `فُتح ${result.fileName ?? 'المشروع'}`);
   });
   yous.onProxyUpdate((status) => {
     proxyStatuses.set(status.assetId, status);
@@ -9223,6 +9356,595 @@ if (new URLSearchParams(window.location.search).has('smoke')) {
      *  scale/animation/keyframes, overlay mouse select + shared-edge
      *  drag, undo/redo, other layouts, split/merge, project round-trip,
      *  then a real 1080p MP4 export through the streaming path. */
+    /** Priorities 1-11 + library drag verification (smoke only,
+     *  YOUS_PRIORITIES_DIR): real pointer drags from library cards of
+     *  every category, free-draw split, group transitions, motion/text
+     *  tile controls, Canvas2D vs WebGL2 (SwiftShader here) tile diff,
+     *  16/25-tile frame times with tile cache off/on, circular handles,
+     *  and real 2K/4K + multi-tile-audio exports probed by main. */
+    async stagePriorities(assets: MediaAsset[]): Promise<Record<string, unknown>> {
+      const out: Record<string, unknown> = {};
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      document.querySelectorAll('.modal51-backdrop').forEach((n) => n.remove());
+      document.querySelectorAll<HTMLElement>('.chapters-overlay')
+        .forEach((n) => { n.hidden = true; });
+      document.querySelectorAll('[class*="tour"], [class*="onboarding"]')
+        .forEach((n) => { if (n instanceof HTMLElement) n.remove(); });
+      const fixtures = assets.filter((a) => a.name.startsWith('prio-fixture-'))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      if (fixtures.length !== 25) {
+        return { ok: false, error: `fixtures ${fixtures.length}` };
+      }
+      const project = makeProject('priorities');
+      const sequence = project.sequences[0]!;
+      sequence.width = 1920;
+      sequence.height = 1080;
+      sequence.fps = { num: 30, den: 1 };
+      project.mediaPool.push(...fixtures);
+      store.load({ project, session: makeSession(project) });
+      selectedAssetId = null;
+      previewQuality = 0.5;
+      setPlayhead(0);
+      render();
+      await wait(150);
+      const allClips = () => seq().tracks.flatMap((t) => t.clips);
+      const clipCount = () => allClips().length;
+
+      // ---------- library pointer drag, every category ----------
+      // Two adjacent clips so a transition can drop on their boundary.
+      let state0 = addElementClip(store.state, {
+        kind: 'background', name: 'أول', sourceIn: 0, sourceOut: 90,
+        background: { type: 'solid', color1: '#2563eb', color2: '#2563eb', angle: 0 },
+      }).state;
+      const firstTrackId = activeSequence(state0).tracks
+        .find((t) => t.clips.some((c) => c.name === 'أول'))!.id;
+      state0 = addClip(state0, {
+        trackId: firstTrackId, kind: 'background', name: 'ثانٍ',
+        startFrame: 90, sourceIn: 0, sourceOut: 90,
+        background: { type: 'solid', color1: '#f59e0b', color2: '#f59e0b', angle: 0 },
+      }).state;
+      store.load(state0);
+      render();
+      await wait(100);
+      const secondClip = allClips().find((c) => c.name === 'ثانٍ')!;
+      const secondTrackIndex = seq().tracks.findIndex(
+        (t) => t.clips.some((c) => c.id === secondClip.id));
+
+      const openSection = async (tab: string): Promise<void> => {
+        document.querySelector<HTMLButtonElement>(
+          `.lib-tab[data-lib="${tab}"]`)?.click();
+        render();
+        await wait(120);
+      };
+      const timelinePoint = (frame: number, trackIndex: number) => {
+        const rect = ui.canvas.getBoundingClientRect();
+        return {
+          x: rect.left + frameToPx(frame, viewStartFrame, ppf),
+          y: rect.top + trackTop(trackIndex) + 10,
+        };
+      };
+      const pointerDragCard = async (
+        card: HTMLElement, frame: number, trackIndex: number,
+      ): Promise<boolean> => {
+        card.scrollIntoView({ block: 'center' });
+        await wait(60);
+        const r = card.getBoundingClientRect();
+        const sx = r.left + Math.min(40, r.width / 2);
+        const sy = r.top + Math.min(24, r.height / 2);
+        const target = timelinePoint(frame, trackIndex);
+        const targetEl = document.elementFromPoint(sx, sy) as HTMLElement | null;
+        (targetEl ?? card).dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, pointerId: 7, pointerType: 'mouse', button: 0,
+          clientX: sx, clientY: sy,
+        }));
+        window.dispatchEvent(new PointerEvent('pointermove', {
+          bubbles: true, pointerId: 7, pointerType: 'mouse',
+          clientX: sx + 30, clientY: sy + 30,
+        }));
+        await wait(30);
+        const ghost = Boolean(document.querySelector('.lib-drag-ghost'));
+        window.dispatchEvent(new PointerEvent('pointermove', {
+          bubbles: true, pointerId: 7, pointerType: 'mouse',
+          clientX: target.x, clientY: target.y,
+        }));
+        await wait(30);
+        const indicator = !document.querySelector<HTMLElement>(
+          '.drop59-indicator')?.hidden;
+        window.dispatchEvent(new PointerEvent('pointerup', {
+          bubbles: true, pointerId: 7, pointerType: 'mouse',
+          clientX: target.x, clientY: target.y,
+        }));
+        await wait(120);
+        render();
+        return ghost && indicator;
+      };
+      const cardByDropRef = (needle: string): HTMLElement | null =>
+        [...ui.libraryList.querySelectorAll<HTMLElement>('[data-drop59]')]
+          .find((n) => (n.dataset.drop59 ?? '').includes(needle)
+            && n.getBoundingClientRect().width > 0) ?? null;
+      const statusText = () => ui.status.textContent ?? '';
+      const dragResults: Record<string, unknown> = {};
+
+      // Transition dropped exactly on the boundary frame 90 (the
+      // original failure: no clip under the point -> refused).
+      await openSection('transitions51');
+      const trCard = cardByDropRef('tr51:');
+      dragResults.transitionCardFound = Boolean(trCard);
+      if (trCard) {
+        dragResults.transitionGhostIndicator = await pointerDragCard(
+          trCard, 90, secondTrackIndex);
+      }
+      dragResults.transitionOnSecond = Boolean(
+        allClips().find((c) => c.id === secondClip.id)?.transitionIn);
+      dragResults.transitionStatus = statusText();
+      store.undo(); render(); await wait(60);
+
+      // Animation + effect apply-items onto the second clip.
+      await openSection('animations');
+      const animCard = cardByDropRef('anim51:');
+      if (animCard) {
+        await pointerDragCard(animCard, 100, secondTrackIndex);
+      }
+      dragResults.animationStatus = statusText();
+      dragResults.animationApplied = allClips()
+        .find((c) => c.id === secondClip.id)?.animation?.in.preset !== 'none'
+        && Boolean(allClips().find((c) => c.id === secondClip.id)?.animation);
+      store.undo(); render(); await wait(60);
+
+      await openSection('content52');
+      // content52 opens on the visual browser; switch to transitions 5.2.
+      [...document.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent?.startsWith('انتقالات ('))?.click();
+      render(); await wait(120);
+      const tr52Card = cardByDropRef('tr52:');
+      if (tr52Card) await pointerDragCard(tr52Card, 90, secondTrackIndex);
+      dragResults.transition52OnSecond = Boolean(
+        allClips().find((c) => c.id === secondClip.id)?.transition52);
+      dragResults.transition52Status = statusText();
+      store.undo(); render(); await wait(60);
+
+      // Create-items: text preset, font, shape, template, background
+      // swatch, motion element, layout tiles, media asset.
+      const createDrag = async (
+        tab: string, needle: string, frame: number,
+      ): Promise<boolean> => {
+        await openSection(tab);
+        const card = cardByDropRef(needle);
+        if (!card) return false;
+        const before = clipCount();
+        await pointerDragCard(card, frame, 0);
+        dragResults[`${needle}Status`] = statusText();
+        const created = clipCount() > before;
+        if (created) { store.undo(); render(); await wait(60); }
+        return created;
+      };
+      dragResults.textPreset = await createDrag('text', 'text-preset', 240);
+      dragResults.fontCreatesText = await createDrag('text', '"font"', 240);
+      dragResults.shape = await createDrag('shapes', '"shape"', 240);
+      dragResults.template = await createDrag('templates', '"template"', 240);
+      dragResults.backgroundSwatch = await createDrag(
+        'templates', 'background-preset', 240);
+      dragResults.motionElement = await createDrag('elements', 'motion51:', 240);
+      dragResults.vfxElement = await createDrag('elements', 'vfx51:', 240);
+      dragResults.emoji = await createDrag('elements', 'emoji:', 240);
+      dragResults.tilesLayout = await createDrag('layouts', 'tiles-9-grid', 240);
+      dragResults.splitLayout = await createDrag('layouts', '"layout"', 240);
+
+      await openSection('elements');
+      dragResults.elementsRefs = [...ui.libraryList
+        .querySelectorAll<HTMLElement>('[data-drop59]')]
+        .map((n) => n.dataset.drop59 ?? '').slice(0, 6);
+      await openSection('media');
+      const assetCard = document.querySelector<HTMLElement>(
+        '.lib54-card, .asset-row');
+      dragResults.mediaCardFound = Boolean(assetCard);
+      if (assetCard) {
+        const before = clipCount();
+        const videoTrackIndex = seq().tracks.findIndex((t) => t.kind === 'video');
+        await pointerDragCard(assetCard, 300, videoTrackIndex);
+        dragResults.mediaAsset = clipCount() > before;
+        dragResults.mediaStatus = statusText();
+        if (dragResults.mediaAsset) {
+          store.undo(); render(); await wait(60);
+        }
+      }
+      out.libraryDrag = dragResults;
+
+      // ---------- tile composer: motion + text full controls ----------
+      tilesUi.applyTemplate('tiles-4-grid');
+      render(); await wait(100);
+      let clip = selectedClip()?.clip;
+      if (!clip?.tileComposer) return { ok: false, error: 'no composer', out };
+      const composerId = clip.id;
+      const composer = JSON.parse(
+        JSON.stringify(clip.tileComposer)) as TileComposer;
+      composer.tiles[0]!.content = {
+        type: 'motion',
+        motion: {
+          ...defaultMotionStyle('bar'), title: 'مبيعات',
+          colors: ['#ff0000', '#00ff00', '#0000ff', '#ffff00'],
+        },
+        transform: defaultTileContentTransform(),
+        speed: 2, direction: 'reverse', opacity: 0.6,
+      };
+      composer.tiles[1]!.content = {
+        type: 'text', text: 'عنوان البلاطة',
+        textStyle: {
+          ...defaultTextStyle(), fontFamily: 'Amiri', fontSize: 80,
+          fontWeight: 700, color: '#ffee00', align: 'center',
+          lineHeight: 1.5, letterSpacingEm: 0.1, strokeWidth: 2,
+          shadowBlur: 10, backgroundOpacity: 0.5,
+        },
+        transform: defaultTileContentTransform(),
+      };
+      composer.tiles[2]!.border = { widthPx: 4, color: '#ffffff', opacity: 1 };
+      composer.tiles[2]!.radiusPx = 24;
+      composer.tiles[2]!.shadow = {
+        enabled: true, color: '#000000', opacity: 0.5,
+        blurPx: 18, offsetXPx: 6, offsetYPx: 8,
+      };
+      composer.tiles[3]!.rotationDeg = 6;
+      composer.tiles[3]!.opacity = 0.85;
+      run('إعداد أولويات البلاطات', (st) =>
+        updateClipProps(st, composerId, { tileComposer: composer }));
+      run('مدة مؤلّف الأولويات', (st) =>
+        updateClipProps(st, composerId, { sourceOut: 90 }));
+      tilesUi.selectTiles(composerId, [composer.tiles[0]!.id]);
+      render(); await wait(120);
+      const labels = [...document.querySelectorAll('label')]
+        .map((l) => l.textContent ?? '');
+      out.motionControls = [
+        'سرعة المحتوى المتحرك', 'اتجاه المحتوى المتحرك',
+        'حجم المحتوى المتحرك', 'شفافية المحتوى المتحرك',
+        'لون المحتوى المتحرك 1',
+      ].every((needle) => labels.some((l) => l.includes(needle)));
+      tilesUi.selectTiles(composerId, [composer.tiles[1]!.id]);
+      render(); await wait(120);
+      const labels2 = [...document.querySelectorAll('label')]
+        .map((l) => l.textContent ?? '');
+      out.textControls = [
+        'خط نص البلاطة', 'وزن خط البلاطة', 'محاذاة نص البلاطة',
+        'تباعد أسطر نص البلاطة', 'تباعد حروف نص البلاطة',
+        'سمك إطار نص البلاطة', 'تمويه ظل نص البلاطة',
+      ].every((needle) => labels2.some((l) => l.includes(needle)));
+
+      // ---------- free-draw split through the overlay ----------
+      clip = allClips().find((c) => c.id === composerId)!;
+      const composerStart = clip.startFrame;
+      out.composerStart = composerStart;
+      setPlayhead(composerStart + 10);
+      render(); await wait(100);
+      tilesUi.startDrawSplit(clip);
+      render(); await wait(100);
+      const overlay = document.querySelector<HTMLElement>('.tiles-overlay');
+      out.drawToolbar = Boolean(
+        document.getElementById('btn-tiles-draw-confirm'));
+      if (overlay) {
+        const r = overlay.getBoundingClientRect();
+        const drawLine = async (
+          x1: number, y1: number, x2: number, y2: number,
+        ): Promise<void> => {
+          overlay.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true, pointerId: 3,
+            clientX: r.left + x1 * r.width, clientY: r.top + y1 * r.height,
+          }));
+          overlay.dispatchEvent(new PointerEvent('pointermove', {
+            bubbles: true, pointerId: 3,
+            clientX: r.left + x2 * r.width, clientY: r.top + y2 * r.height,
+          }));
+          overlay.dispatchEvent(new PointerEvent('pointerup', {
+            bubbles: true, pointerId: 3,
+            clientX: r.left + x2 * r.width, clientY: r.top + y2 * r.height,
+          }));
+          await wait(60);
+        };
+        await drawLine(0.62, 0.02, 0.62, 0.98);
+        await drawLine(0.64, 0.45, 0.98, 0.45);
+        document.getElementById('btn-tiles-draw-confirm')?.click();
+        await wait(100);
+        render();
+      }
+      const afterDraw = allClips().find((c) => c.id === composerId);
+      out.freeDrawTiles = afterDraw?.tileComposer?.tiles.length;
+      store.undo(); render(); await wait(60);
+      out.freeDrawUndo = allClips().find((c) => c.id === composerId)
+        ?.tileComposer?.tiles.length;
+
+      // ---------- group transitions ----------
+      const localFrame = 5;
+      setPlayhead(composerStart + localFrame);
+      clip = allClips().find((c) => c.id === composerId)!;
+      const tileIds = clip.tileComposer!.tiles.map((t) => t.id);
+      tilesUi.selectTiles(composerId, [tileIds[0]!, tileIds[3]!]);
+      tilesUi.applySwapPositions(clip, localFrame, true);
+      render(); await wait(60);
+      const swappedClip = allClips().find((c) => c.id === composerId)!;
+      out.swapKeyframes = swappedClip.tileComposer!.tiles[0]!.keyframes?.x?.length;
+      const swapSceneMid = evaluateScene(
+        store.state.project, seq().id, composerStart + localFrame + 12);
+      out.swapMidLayers = swapSceneMid.layers.filter((l) => l.tile).length;
+      store.undo(); render(); await wait(60);
+      clip = allClips().find((c) => c.id === composerId)!;
+      tilesUi.applyStaggerEntrance(clip, 0);
+      out.staggerClipStart = clip.startFrame;
+      render(); await wait(60);
+      out.staggerStarts = allClips().find((c) => c.id === composerId)!
+        .tileComposer!.tiles.map((t) => t.animation?.in.startFrame);
+      store.undo(); render(); await wait(60);
+      clip = allClips().find((c) => c.id === composerId)!;
+      tilesUi.applyLayoutTransition(clip, localFrame);
+      render(); await wait(60);
+      out.layoutTransitionTiles = allClips()
+        .find((c) => c.id === composerId)?.tileComposer?.tiles.length;
+      store.undo(); render(); await wait(60);
+
+      // ---------- Canvas2D vs WebGL2 tile scene diff ----------
+      setPlayhead(composerStart + 45);
+      render(); await wait(200);
+      const scene45 = evaluateScene(
+        store.state.project, seq().id, composerStart + 45);
+      for (const layer of scene45.layers) {
+        if (layer.kind === 'media') await pool.prepareForExport(layer);
+      }
+      const renderBackend = (forceCanvas2d: boolean) => {
+        const canvas = document.createElement('canvas');
+        const comp = new Compositor(canvas, { forceCanvas2d });
+        comp.resize(960, 540);
+        comp.render(scene45, (layer) => pool.sourceFor(layer));
+        const pixels = comp.readPixels();
+        const info = comp.gpuInfo();
+        const mode = comp.mode;
+        comp.dispose();
+        return { pixels, info, mode };
+      };
+      const cpu = renderBackend(true);
+      const gpu = renderBackend(false);
+      let diffSum = 0;
+      let diffMax = 0;
+      let diffOver8 = 0;
+      const n = Math.min(cpu.pixels.length, gpu.pixels.length);
+      for (let i = 0; i < n; i += 4) {
+        for (let c = 0; c < 3; c++) {
+          const d = Math.abs(cpu.pixels[i + c]! - gpu.pixels[i + c]!);
+          diffSum += d;
+          if (d > diffMax) diffMax = d;
+          if (d > 8) diffOver8++;
+        }
+      }
+      out.backendDiff = {
+        cpuMode: cpu.mode, gpuMode: gpu.mode, gpuInfo: gpu.info,
+        meanAbsDiff: Math.round((diffSum / (n / 4 * 3)) * 1000) / 1000,
+        maxAbsDiff: diffMax,
+        pctChannelsOver8: Math.round(
+          (diffOver8 / (n / 4 * 3)) * 10000) / 100,
+      };
+
+      // ---------- circular selection handles ----------
+      const textClipState = addElementClip(store.state, {
+        kind: 'text', name: 'نقاط', text: 'نقاط التحديد',
+        sourceIn: 0, sourceOut: 90,
+        textStyle: { ...defaultTextStyle(), fontSize: 72 },
+      });
+      store.load(textClipState.state);
+      selectAndReveal59([textClipState.clipId]);
+      const textClipStart = allClips()
+        .find((c) => c.id === textClipState.clipId)?.startFrame ?? 0;
+      setPlayhead(textClipStart + 10);
+      render(); await wait(150);
+      out.handles = [...document.querySelectorAll<HTMLElement>(
+        '.transform59-handle')].map((h) => {
+        const cs = getComputedStyle(h);
+        return {
+          id: h.dataset.handle59, radius: cs.borderRadius,
+          w: h.getBoundingClientRect().width,
+          h: h.getBoundingClientRect().height,
+        };
+      });
+      store.undo(); render(); await wait(60);
+
+      // ---------- 16/25 tile frame times, cache off vs on ----------
+      const benchTiles = async (count: number) => {
+        const benchProject = makeProject(`bench-${count}`);
+        const benchSeq = benchProject.sequences[0]!;
+        benchSeq.width = 1920;
+        benchSeq.height = 1080;
+        benchSeq.fps = { num: 30, den: 1 };
+        benchProject.mediaPool.push(...fixtures);
+        let benchState: EditorState = {
+          project: benchProject, session: makeSession(benchProject),
+        };
+        const rects = count === 16
+          ? tileGridRectsCore(4, 4) : tileCountRectsCore(25);
+        const benchTilesArr = rects.map((rect, i) => makeTileCore(
+          newId(), `بلاطة ${i + 1}`, rect, i, {
+            type: 'media', mediaId: fixtures[i % fixtures.length]!.id,
+            sourceInFrames: i * 3, speed: 1, muted: i > 0,
+            gainDb: 0, pan: 0, loop: true,
+            transform: defaultTileContentTransform(),
+          }));
+        const benchComposer = makeTileComposerCore(benchTilesArr);
+        benchComposer.gap = 0.004;
+        const trackId = benchSeq.tracks.find((t) => t.kind === 'video')!.id;
+        benchState = addClip(benchState, {
+          trackId, kind: 'tiles', name: 'قياس', startFrame: 0,
+          sourceIn: 0, sourceOut: 300, tileComposer: benchComposer,
+        }).state;
+        const warmScene = evaluateScene(benchState.project, benchSeq.id, 30);
+        for (const layer of warmScene.layers) {
+          if (layer.kind === 'media') await pool.prepareForExport(layer);
+        }
+        const measure = (cacheEnabled: boolean, advance: boolean) => {
+          const canvas = document.createElement('canvas');
+          const comp = new Compositor(canvas, { forceCanvas2d: true });
+          comp.tileCacheEnabled = cacheEnabled;
+          comp.resize(960, 540);
+          const times: number[] = [];
+          for (let i = 0; i < 30; i++) {
+            const frame = advance ? 30 + i : 45;
+            const t0 = performance.now();
+            const scene = evaluateScene(benchState.project, benchSeq.id, frame);
+            comp.render(scene, (layer) => pool.sourceFor(layer));
+            times.push(performance.now() - t0);
+          }
+          const stats = { ...comp.tileCacheStats };
+          comp.dispose();
+          times.sort((a, b) => a - b);
+          return {
+            medianMs: Math.round(times[15]! * 100) / 100,
+            p90Ms: Math.round(times[27]! * 100) / 100,
+            cache: stats,
+          };
+        };
+        return {
+          playingOff: measure(false, true),
+          playingOn: measure(true, true),
+          pausedOff: measure(false, false),
+          pausedOn: measure(true, false),
+        };
+      };
+      out.bench16 = await benchTiles(16);
+      out.bench25 = await benchTiles(25);
+      // Static-content tiles (text/colour/motion): raster cache effect.
+      {
+        const staticProject = makeProject('bench-static');
+        const staticSeq = staticProject.sequences[0]!;
+        staticSeq.width = 1920; staticSeq.height = 1080;
+        staticSeq.fps = { num: 30, den: 1 };
+        let staticState: EditorState = {
+          project: staticProject, session: makeSession(staticProject),
+        };
+        const staticTiles = tileGridRectsCore(5, 5).map((rect, i) =>
+          makeTileCore(newId(), `ثابتة ${i + 1}`, rect, i, i % 3 === 0
+            ? { type: 'text', text: `بلاطة ${i + 1}`,
+                textStyle: { ...defaultTextStyle(), fontSize: 64 },
+                transform: defaultTileContentTransform() }
+            : i % 3 === 1
+              ? { type: 'color', color: '#2563eb' }
+              : { type: 'motion', motion: defaultMotionStyle('bar'),
+                  transform: defaultTileContentTransform() }));
+        const staticComposer = makeTileComposerCore(staticTiles);
+        const staticTrack = staticSeq.tracks.find((t) => t.kind === 'video')!.id;
+        staticState = addClip(staticState, {
+          trackId: staticTrack, kind: 'tiles', name: 'ثابت', startFrame: 0,
+          sourceIn: 0, sourceOut: 300, tileComposer: staticComposer,
+        }).state;
+        const measureStatic = (cacheEnabled: boolean) => {
+          const canvas = document.createElement('canvas');
+          const comp = new Compositor(canvas, { forceCanvas2d: true });
+          comp.tileCacheEnabled = cacheEnabled;
+          comp.resize(960, 540);
+          const times: number[] = [];
+          for (let i = 0; i < 30; i++) {
+            const t0 = performance.now();
+            const scene = evaluateScene(staticState.project, staticSeq.id, 45);
+            comp.render(scene, (layer) => pool.sourceFor(layer));
+            times.push(performance.now() - t0);
+          }
+          const stats = { ...comp.tileCacheStats };
+          comp.dispose();
+          times.sort((a, b) => a - b);
+          return { medianMs: Math.round(times[15]! * 100) / 100, cache: stats };
+        };
+        out.benchStatic25 = {
+          off: measureStatic(false), on: measureStatic(true),
+        };
+      }
+
+      // ---------- exports: 2K, 4K, multi-tile audio ----------
+      const exportTiles = async (
+        name: string, width: number, height: number,
+        build: (tiles: Tile[]) => void, duration: number,
+        scale: string,
+      ): Promise<Record<string, unknown>> => {
+        const expProject = makeProject(name);
+        const expSeq = expProject.sequences[0]!;
+        expSeq.width = width;
+        expSeq.height = height;
+        expSeq.fps = { num: 30, den: 1 };
+        expProject.mediaPool.push(...fixtures);
+        let expState: EditorState = {
+          project: expProject, session: makeSession(expProject),
+        };
+        const tiles = tileGridRectsCore(3, 3).map((rect, i) =>
+          makeTileCore(newId(), `بلاطة ${i + 1}`, rect, i, {
+            type: 'media', mediaId: fixtures[i]!.id,
+            sourceInFrames: 0, speed: 1, muted: i > 0,
+            gainDb: 0, pan: 0, loop: false,
+            transform: defaultTileContentTransform(),
+          }));
+        build(tiles);
+        const expComposer = makeTileComposerCore(tiles);
+        expComposer.gap = 0.006;
+        const trackId = expSeq.tracks.find((t) => t.kind === 'video')!.id;
+        expState = addClip(expState, {
+          trackId, kind: 'tiles', name: 'تصدير بلاطات', startFrame: 0,
+          sourceIn: 0, sourceOut: duration, tileComposer: expComposer,
+        }).state;
+        store.load(expState);
+        selectedAssetId = null;
+        render(); await wait(150);
+        toggleExportPanel(true);
+        ui.exportFormat.value = 'mp4';
+        ui.exportScale.value = scale;
+        ui.exportRange.value = 'full';
+        ui.exportQualityMode.value = 'crf';
+        ui.exportCrf.value = '23';
+        ui.exportPreset.value = 'ultrafast';
+        ui.exportAudio.checked = true;
+        updateExportSummary();
+        const start = performance.now();
+        await queueExport();
+        const deadline = Date.now() + 600000;
+        let job: ExportJobInfo | undefined;
+        while (Date.now() < deadline) {
+          job = [...exportJobs.values()].at(-1);
+          if (job && (job.state === 'done' || job.state === 'failed'
+            || job.state === 'canceled')) break;
+          await wait(300);
+        }
+        return {
+          state: job?.state ?? 'none', error: job?.error ?? null,
+          ms: Math.round(performance.now() - start),
+          summary: job?.summary ?? null,
+        };
+      };
+      out.export2k = await exportTiles(
+        'priorities-2k', 2560, 1440, () => undefined, 45, '2k');
+      out.export4k = await exportTiles(
+        'priorities-4k', 3840, 2160, () => undefined, 30, '4k');
+      out.exportAudio = await exportTiles(
+        'priorities-audio', 1280, 720, (tiles) => {
+          // Fixture i tone = 200 + i*50 Hz.
+          const set = (i: number, over: Record<string, unknown>) => {
+            const content = tiles[i]!.content;
+            if (content.type === 'media') Object.assign(content, over);
+          };
+          set(0, { muted: false, gainDb: 0 });          // 200Hz from 0s
+          set(1, { muted: true });                      // 250Hz muted
+          set(2, { muted: false, gainDb: -12 });        // 300Hz, quieter
+          tiles[2]!.startOffsetFrames = 30;             // from 1s
+          set(3, { muted: false, gainDb: -6, pan: -0.8 }); // 350Hz left
+          for (let i = 4; i < 9; i++) set(i, { muted: true });
+        }, 90, '1');
+
+      const drag = dragResults;
+      out.ok = drag.transitionOnSecond === true
+        && drag.transition52OnSecond === true
+        && drag.animationApplied === true
+        && drag.textPreset === true && drag.fontCreatesText === true
+        && drag.shape === true && drag.template === true
+        && drag.backgroundSwatch === true && drag.motionElement === true
+        && drag.vfxElement === true && drag.emoji === true
+        && drag.tilesLayout === true && drag.splitLayout === true
+        && drag.mediaAsset === true
+        && out.motionControls === true && out.textControls === true
+        && out.freeDrawTiles === 3 && out.freeDrawUndo === 4
+        && (out.swapKeyframes as number) > 2
+        && (out.export2k as Record<string, unknown>).state === 'done'
+        && (out.export4k as Record<string, unknown>).state === 'done'
+        && (out.exportAudio as Record<string, unknown>).state === 'done';
+      return out;
+    },
     async stageTiles(assets: MediaAsset[]): Promise<Record<string, unknown>> {
       const out: Record<string, unknown> = {};
       const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

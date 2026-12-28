@@ -147,7 +147,7 @@ function validateTextStyle(v: unknown, path: string): TextStyle {
   const o = obj(v, path, ['fontFamily', 'fontSize', 'fontWeight', 'color', 'direction', 'align',
     'lineHeight', 'boxWidth', 'boxHeight', 'strokeColor', 'strokeWidth', 'shadowColor',
     'shadowBlur', 'shadowOffsetX', 'shadowOffsetY', 'backgroundColor', 'backgroundOpacity',
-    'padding', 'cornerRadius', 'filters']);
+    'padding', 'cornerRadius', 'filters', 'letterSpacingEm']);
   const weight = int(o.fontWeight, `${path}.fontWeight`, 400, 700);
   if (weight !== 400 && weight !== 700) fail(`${path}.fontWeight`, 'expected 400 or 700');
   return {
@@ -171,6 +171,9 @@ function validateTextStyle(v: unknown, path: string): TextStyle {
     padding: num(o.padding, `${path}.padding`, 0, 400),
     cornerRadius: num(o.cornerRadius, `${path}.cornerRadius`, 0, 400),
     ...(o.filters !== undefined ? { filters: validateTextFilters51(o.filters, `${path}.filters`) } : {}),
+    ...(o.letterSpacingEm !== undefined
+      ? { letterSpacingEm: num(o.letterSpacingEm, `${path}.letterSpacingEm`, -0.05, 0.5) }
+      : {}),
   };
 }
 function validateTextFilters51(v: unknown, path: string): NonNullable<TextStyle['filters']> {

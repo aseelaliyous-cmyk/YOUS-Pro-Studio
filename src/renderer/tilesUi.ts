@@ -13,14 +13,15 @@ import {
   type TileContent,
 } from '../core/model.js';
 import {
-  TILE_TEMPLATE_CATALOG, alignTiles, defaultTileContentTransform,
-  distributeTiles, dragTileEdge, duplicateTile, equalizeTiles,
-  evaluateTile, hitTestTile, makeTile, makeTileComposer, mergeTiles,
-  parseTileTemplate, renumberZ, resizeTileRect, retileComposer,
-  serializeTileTemplate, snapTileRect, splitTile, tileCountRects,
-  tileStyleOf, tileTemplateRects,
+  TILE_TEMPLATE_CATALOG, alignTiles, animateTilesToRects,
+  defaultTileContentTransform, distributeTiles, dragTileEdge,
+  duplicateTile, equalizeTiles, evaluateTile, hitTestTile, makeTile,
+  makeTileComposer, mergeTiles, parseTileTemplate, renumberZ,
+  resizeTileRect, retileComposer, serializeTileTemplate, snapTileRect,
+  splitTile, staggerTileEntrance, swapTilePositions, tileCountRects,
+  tileRectsFromDrawnLines, tileStyleOf, tileTemplateRects,
   type TileAlignMode, type TileAnimPreset, type TileAnimProp,
-  type TileEasing, type TileRect,
+  type TileDrawLine, type TileEasing, type TileRect,
 } from '../core/tiles.js';
 import {
   MOTION_CATALOG, defaultMotionStyle,
@@ -121,6 +122,17 @@ export class TilesUi {
   private drag: TileDrag | null = null;
   private customCount = 9;
   private templateName = '';
+  /** Group-transition settings (stagger / swap / layout change). */
+  private groupDuration = 24;
+  private groupEasing: TileEasing = 'ease-in-out';
+  private groupStagger = 4;
+  private groupTargetLayout = 'tiles-4-grid';
+  private staggerPreset: TileAnimPreset = 'fade';
+  private staggerReverse = false;
+  /** Free-draw split tool state (lines in frame fractions). */
+  private drawMode = false;
+  private drawLines: TileDrawLine[] = [];
+  private drawCurrent: TileDrawLine | null = null;
 
   constructor(private host: TilesHost) {}
 
@@ -399,7 +411,48 @@ export class TilesUi {
           c.backgroundOpacity = Math.max(0, Math.min(1, v));
         }, `tiles-bgop:${clip.id}`)),
     ];
+    layoutChildren.push(actions([
+      panelButton('رسم تقسيم حر على المعاينة',
+        'ارسم خطوط تقسيم بالماوس على المعاينة ثم أكّد لإنشاء البلاطات من المناطق',
+        () => this.startDrawSplit(clip)),
+    ]));
     unit('basic', 'transform', 'تقسيم البلاطات', layoutChildren);
+
+    // ---- motion: group transitions (stagger / swap / layout change)
+    const groupChildren: HTMLElement[] = [
+      numInput('مدة الانتقال الجماعي (إطار)', this.groupDuration, '1',
+        (v) => { this.groupDuration = Math.max(1, Math.min(600, Math.round(v))); }),
+      selectInput('تخفيف الانتقال الجماعي', this.groupEasing,
+        EASING_LABELS.map(([v, l]): [string, string] => [v, l]),
+        (v) => { this.groupEasing = v as TileEasing; }),
+      numInput('تدرج الانتقال الجماعي (إطار/بلاطة)', this.groupStagger, '1',
+        (v) => { this.groupStagger = Math.max(0, Math.min(120, Math.round(v))); }),
+      selectInput('حركة الدخول الجماعي المتدرج', this.staggerPreset,
+        ANIM_PRESET_LABELS.filter(([v]) => v !== 'none')
+          .map(([v, l]): [string, string] => [v, l]),
+        (v) => { this.staggerPreset = v as TileAnimPreset; }),
+      checkInput('دخول متدرج بترتيب عكسي', this.staggerReverse,
+        (v) => { this.staggerReverse = v; }),
+      selectInput('تخطيط الانتقال الجماعي', this.groupTargetLayout,
+        TILE_TEMPLATE_CATALOG.map((t): [string, string] =>
+          [t.id, `${t.nameAr} (${t.cellCount})`]),
+        (v) => { this.groupTargetLayout = v; }),
+    ];
+    groupChildren.push(actions([
+      panelButton('دخول جماعي متدرج',
+        'نفس حركة الدخول لكل البلاطات بتأخير متزايد حسب الترتيب',
+        () => this.applyStaggerEntrance(clip, localFrame)),
+      panelButton('تبديل مواقع المحددة',
+        'تدوير مواقع البلاطات المحددة (اثنتان = تبديل) بحركة ناعمة عند المؤشر',
+        () => this.applySwapPositions(clip, localFrame, true)),
+      panelButton('تبديل مواقع الكل',
+        'تدوير مواقع كل البلاطات بحركة ناعمة عند المؤشر',
+        () => this.applySwapPositions(clip, localFrame, false)),
+      panelButton('انتقال جماعي للتخطيط',
+        'تحريك كل البلاطات من أماكنها الحالية إلى التخطيط المختار عند المؤشر',
+        () => this.applyLayoutTransition(clip, localFrame)),
+    ]));
+    unit('motion', 'animation', 'انتقالات البلاطات الجماعية', groupChildren);
 
     // ---- basic: tile picker + geometry (bulk-aware)
     const picker = el('div', 'tiles-picker');
@@ -560,6 +613,170 @@ export class TilesUi {
       this.templateChildren(clip));
     void seq;
     return root;
+  }
+
+
+  // ------------------------------------------ group transitions + draw
+  private groupOptions(localFrame: number): {
+    startFrame: number; durationFrames: number;
+    easing: TileEasing; staggerFrames: number;
+  } {
+    return {
+      startFrame: Math.max(0, localFrame),
+      durationFrames: this.groupDuration,
+      easing: this.groupEasing,
+      staggerFrames: this.groupStagger,
+    };
+  }
+
+  applyStaggerEntrance(clip: Clip, localFrame: number): void {
+    let skipped = 0;
+    const ok = this.mutateComposer(clip.id, 'دخول جماعي متدرج للبلاطات',
+      (composer) => {
+        const result = staggerTileEntrance(composer.tiles, {
+          preset: this.staggerPreset,
+          durationFrames: this.groupDuration,
+          easing: this.groupEasing,
+          staggerFrames: this.groupStagger,
+          startFrame: Math.max(0, localFrame),
+          reverseOrder: this.staggerReverse,
+        });
+        composer.tiles = result.tiles;
+        skipped = result.skippedLocked;
+      });
+    if (ok) {
+      this.host.status('طُبق الدخول الجماعي المتدرج على البلاطات'
+        + (skipped ? ` · تخطّيت ${skipped} مقفلة` : ''));
+      this.host.render();
+    }
+  }
+
+  applySwapPositions(clip: Clip, localFrame: number, selectedOnly: boolean): void {
+    const ids = selectedOnly
+      ? this.selectedTiles(clip).map((t) => t.id)
+      : (clip.tileComposer?.tiles.map((t) => t.id) ?? []);
+    if (ids.length < 2) {
+      this.host.status(
+        'حدّد بلاطتين على الأقل لتبديل المواقع (Shift للتحديد المتعدد)', true);
+      return;
+    }
+    try {
+      let skipped = 0;
+      const ok = this.mutateComposer(clip.id, 'تبديل مواقع البلاطات',
+        (composer) => {
+          const result = swapTilePositions(
+            composer.tiles, ids, this.groupOptions(localFrame));
+          composer.tiles = result.tiles;
+          skipped = result.skippedLocked;
+        });
+      if (ok) {
+        this.host.status(`بُدّلت مواقع ${ids.length} بلاطة بحركة جماعية`
+          + (skipped ? ` · تخطّيت ${skipped} مقفلة` : ''));
+        this.host.render();
+      }
+    } catch (e) {
+      this.host.status(errText(e), true);
+    }
+  }
+
+  applyLayoutTransition(clip: Clip, localFrame: number): void {
+    try {
+      const rects = tileTemplateRects(this.groupTargetLayout);
+      let dropped = 0;
+      let skipped = 0;
+      const ok = this.mutateComposer(clip.id, 'انتقال جماعي لتخطيط بلاطات',
+        (composer) => {
+          const fromRects = new Map(
+            [...composer.tiles].sort((a, b) => a.z - b.z)
+              .map((t) => [t.id, { ...t.rect }]));
+          const retiled = retileComposer(
+            composer, rects, newId, this.groupTargetLayout);
+          dropped = retiled.dropped;
+          composer.tiles = retiled.composer.tiles;
+          composer.templateId = this.groupTargetLayout;
+          const targets = new Map<string, TileRect>();
+          for (const tile of composer.tiles) {
+            targets.set(tile.id, { ...tile.rect });
+            const from = fromRects.get(tile.id);
+            // Existing tiles start from where they were; brand-new
+            // tiles start collapsed at their target centre.
+            tile.rect = from ?? {
+              x: tile.rect.x + tile.rect.w / 2,
+              y: tile.rect.y + tile.rect.h / 2,
+              w: 0.02, h: 0.02,
+            };
+          }
+          const result = animateTilesToRects(
+            composer.tiles, targets, this.groupOptions(localFrame));
+          composer.tiles = result.tiles;
+          skipped = result.skippedLocked;
+        });
+      if (ok) {
+        this.host.status('انتقلت البلاطات جماعياً إلى التخطيط الجديد'
+          + (dropped ? ` · حُذف محتوى ${dropped} بلاطة زائدة` : '')
+          + (skipped ? ` · تخطّيت ${skipped} مقفلة` : ''));
+        this.host.render();
+      }
+    } catch (e) {
+      this.host.status(errText(e), true);
+    }
+  }
+
+  /** Enter free-draw split mode on the preview overlay. */
+  startDrawSplit(clip: Clip): void {
+    this.selectedClipId = clip.id;
+    this.drawMode = true;
+    this.drawLines = [];
+    this.drawCurrent = null;
+    this.host.status(
+      'رسم تقسيم حر: اسحب خطوطاً على المعاينة، ثم «تأكيد التقسيم» أو Esc للإلغاء');
+    this.host.render();
+  }
+
+  get drawingSplit(): boolean { return this.drawMode; }
+
+  private cancelDrawSplit(): void {
+    this.drawMode = false;
+    this.drawLines = [];
+    this.drawCurrent = null;
+    this.host.status('أُلغي رسم التقسيم الحر');
+    this.host.render();
+  }
+
+  private confirmDrawSplit(): void {
+    const clip = this.activeComposerClip();
+    if (!clip?.tileComposer) { this.cancelDrawSplit(); return; }
+    if (this.drawLines.length === 0) {
+      this.host.status('ارسم خطاً واحداً على الأقل قبل التأكيد', true);
+      return;
+    }
+    const { rects, applied, ignored } = tileRectsFromDrawnLines(this.drawLines);
+    if (applied === 0 || rects.length < 2) {
+      this.host.status(
+        'الخطوط لم تقسم الإطار — ارسم خطاً يعبر منطقة من طرف لآخر تقريباً', true);
+      return;
+    }
+    this.drawMode = false;
+    const lines = this.drawLines;
+    this.drawLines = [];
+    this.drawCurrent = null;
+    let dropped = 0;
+    const ok = this.mutateComposer(clip.id, 'تقسيم حر مرسوم', (composer) => {
+      const result = retileComposer(composer, rects, newId, 'tiles-free-draw');
+      dropped = result.dropped;
+      composer.tiles = result.composer.tiles;
+      composer.templateId = 'tiles-free-draw';
+    });
+    if (ok) {
+      const now = this.activeComposerClip();
+      this.selectedTileIds = now?.tileComposer?.tiles[0]
+        ? [now.tileComposer.tiles[0].id] : [];
+      this.host.status(
+        `أُنشئت ${rects.length} بلاطة من ${lines.length} خط مرسوم`
+        + (ignored ? ` · تجاهلت ${ignored} خطاً لا يقسم منطقة` : '')
+        + (dropped ? ` · حُذف محتوى ${dropped} بلاطة زائدة` : ''));
+      this.host.render();
+    }
   }
 
   private splitSelected(clip: Clip, axis: 'vertical' | 'horizontal'): void {
@@ -766,19 +983,102 @@ export class TilesUi {
       );
     }
     if (content.type === 'text') {
+      const st = content.textStyle;
+      const editStyle = (
+        label: string,
+        fn: (style: typeof st) => void, coalesceKey?: string,
+      ): void => {
+        this.editSelected(clip, label, (t) => {
+          if (t.content.type === 'text') fn(t.content.textStyle);
+        }, coalesceKey);
+      };
+      const fontOptions: [string, string][] = [
+        ['Cairo', 'Cairo'], ['Tajawal', 'Tajawal'], ['Amiri', 'Amiri'],
+        ...(state.project.userFonts ?? []).map(
+          (f): [string, string] => [f.familyName, `${f.familyName} (محلي)`]),
+      ];
+      if (!fontOptions.some(([v]) => v === st.fontFamily)) {
+        fontOptions.push([st.fontFamily, st.fontFamily]);
+      }
       children.push(
         textInput('نص البلاطة', content.text, (v) =>
           this.editSelected(clip, 'نص البلاطة', (t) => {
             if (t.content.type === 'text') t.content.text = v;
           }, `tile-text:${first.id}`), true),
-        numInput('حجم خط البلاطة', content.textStyle.fontSize, '1', (v) =>
-          this.editSelected(clip, 'خط بلاطة', (t) => {
-            if (t.content.type === 'text') t.content.textStyle.fontSize = v;
+        selectInput('خط نص البلاطة', st.fontFamily, fontOptions,
+          (v) => editStyle('خط نص بلاطة', (style) => {
+            style.fontFamily = v;
           })),
-        colorInput('لون نص البلاطة', content.textStyle.color, (v) =>
-          this.editSelected(clip, 'لون نص بلاطة', (t) => {
-            if (t.content.type === 'text') t.content.textStyle.color = v;
-          }, `tile-textcolor:${first.id}`)),
+        numInput('حجم خط البلاطة', st.fontSize, '1', (v) =>
+          editStyle('حجم خط بلاطة', (style) => {
+            style.fontSize = Math.max(8, Math.min(800, v));
+          })),
+        selectInput('وزن خط البلاطة', String(st.fontWeight),
+          [['400', 'عادي'], ['700', 'عريض']],
+          (v) => editStyle('وزن خط بلاطة', (style) => {
+            style.fontWeight = Number(v) as 400 | 700;
+          })),
+        colorInput('لون نص البلاطة', st.color, (v) =>
+          editStyle('لون نص بلاطة', (style) => { style.color = v; },
+            `tile-textcolor:${first.id}`)),
+        selectInput('اتجاه نص البلاطة', st.direction,
+          [['rtl', 'عربي RTL'], ['ltr', 'لاتيني LTR']],
+          (v) => editStyle('اتجاه نص بلاطة', (style) => {
+            style.direction = v as typeof st.direction;
+          })),
+        selectInput('محاذاة نص البلاطة', st.align,
+          [['start', 'البداية'], ['center', 'المنتصف'], ['end', 'النهاية']],
+          (v) => editStyle('محاذاة نص بلاطة', (style) => {
+            style.align = v as typeof st.align;
+          })),
+        numInput('تباعد أسطر نص البلاطة', st.lineHeight, '0.05', (v) =>
+          editStyle('تباعد أسطر بلاطة', (style) => {
+            style.lineHeight = Math.max(0.8, Math.min(3, v));
+          })),
+        numInput('تباعد حروف نص البلاطة em', st.letterSpacingEm ?? 0, '0.01',
+          (v) => editStyle('تباعد حروف بلاطة', (style) => {
+            const spacing = Math.max(-0.05, Math.min(0.5, v));
+            if (spacing === 0) delete style.letterSpacingEm;
+            else style.letterSpacingEm = spacing;
+          })),
+        colorInput('لون إطار نص البلاطة', st.strokeColor, (v) =>
+          editStyle('إطار نص بلاطة', (style) => { style.strokeColor = v; },
+            `tile-textstroke:${first.id}`)),
+        numInput('سمك إطار نص البلاطة', st.strokeWidth, '0.5', (v) =>
+          editStyle('إطار نص بلاطة', (style) => {
+            style.strokeWidth = Math.max(0, Math.min(60, v));
+          })),
+        colorInput('لون ظل نص البلاطة', st.shadowColor, (v) =>
+          editStyle('ظل نص بلاطة', (style) => { style.shadowColor = v; },
+            `tile-textshadow:${first.id}`)),
+        numInput('تمويه ظل نص البلاطة', st.shadowBlur, '1', (v) =>
+          editStyle('ظل نص بلاطة', (style) => {
+            style.shadowBlur = Math.max(0, Math.min(200, v));
+          })),
+        numInput('إزاحة ظل نص البلاطة X', st.shadowOffsetX, '1', (v) =>
+          editStyle('ظل نص بلاطة', (style) => {
+            style.shadowOffsetX = Math.max(-200, Math.min(200, v));
+          })),
+        numInput('إزاحة ظل نص البلاطة Y', st.shadowOffsetY, '1', (v) =>
+          editStyle('ظل نص بلاطة', (style) => {
+            style.shadowOffsetY = Math.max(-200, Math.min(200, v));
+          })),
+        colorInput('خلفية نص البلاطة', st.backgroundColor, (v) =>
+          editStyle('خلفية نص بلاطة', (style) => {
+            style.backgroundColor = v;
+          }, `tile-textbg:${first.id}`)),
+        numInput('شفافية خلفية نص البلاطة 0–1', st.backgroundOpacity, '0.05',
+          (v) => editStyle('خلفية نص بلاطة', (style) => {
+            style.backgroundOpacity = Math.max(0, Math.min(1, v));
+          })),
+        numInput('حشوة نص البلاطة', st.padding, '2', (v) =>
+          editStyle('حشوة نص بلاطة', (style) => {
+            style.padding = Math.max(0, Math.min(400, v));
+          })),
+        numInput('استدارة خلفية نص البلاطة', st.cornerRadius, '2', (v) =>
+          editStyle('زوايا نص بلاطة', (style) => {
+            style.cornerRadius = Math.max(0, Math.min(400, v));
+          })),
       );
     }
     if (content.type === 'color') {
@@ -794,14 +1094,132 @@ export class TilesUi {
       );
     }
     if (content.type === 'motion') {
-      children.push(selectInput('نوع المحتوى المتحرك', content.motion.kind,
-        MOTION_CATALOG.map((m): [string, string] => [m.kind, m.nameAr]),
-        (v) => this.editSelected(clip, 'محتوى متحرك بلاطة', (t) => {
-          if (t.content.type === 'motion') {
-            t.content.motion = defaultMotionStyle(
-              v as typeof content.motion.kind);
-          }
-        })));
+      const motion = content.motion;
+      const editMotion = (
+        label: string,
+        fn: (m: typeof motion) => void, coalesceKey?: string,
+      ): void => {
+        this.editSelected(clip, label, (t) => {
+          if (t.content.type === 'motion') fn(t.content.motion);
+        }, coalesceKey);
+      };
+      const editMotionContent = (
+        label: string,
+        fn: (c: Extract<TileContent, { type: 'motion' }>) => void,
+      ): void => {
+        this.editSelected(clip, label, (t) => {
+          if (t.content.type === 'motion') fn(t.content);
+        });
+      };
+      const parseNumbers = (raw: string): number[] | null => {
+        const parts = raw.split(/[,،\s]+/).filter(Boolean)
+          .map((part) => Number(part.replace(/[٠-٩]/g,
+            (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))));
+        return parts.length > 0 && parts.length <= 24
+          && parts.every((n) => Number.isFinite(n)) ? parts : null;
+      };
+      children.push(
+        selectInput('نوع المحتوى المتحرك', motion.kind,
+          MOTION_CATALOG.map((m): [string, string] => [m.kind, m.nameAr]),
+          (v) => this.editSelected(clip, 'محتوى متحرك بلاطة', (t) => {
+            if (t.content.type === 'motion') {
+              // Keep the user's speed/direction/opacity across kinds.
+              const keep = {
+                speed: t.content.speed, direction: t.content.direction,
+                opacity: t.content.opacity,
+              };
+              t.content.motion = defaultMotionStyle(
+                v as typeof motion.kind);
+              Object.assign(t.content, keep);
+            }
+          })),
+        numInput('سرعة المحتوى المتحرك ×', content.speed ?? 1, '0.1', (v) =>
+          editMotionContent('سرعة موشن بلاطة', (c) => {
+            const speed = Math.max(0.05, Math.min(20, v));
+            if (speed === 1) delete c.speed; else c.speed = speed;
+          })),
+        selectInput('اتجاه المحتوى المتحرك', content.direction ?? 'normal',
+          [['normal', 'طبيعي'], ['reverse', 'عكسي']],
+          (v) => editMotionContent('اتجاه موشن بلاطة', (c) => {
+            if (v === 'normal') delete c.direction;
+            else c.direction = 'reverse';
+          })),
+        numInput('حجم المحتوى المتحرك', content.transform.scale, '0.05',
+          (v) => editMotionContent('حجم موشن بلاطة', (c) => {
+            c.transform.scale = Math.max(0.05, Math.min(20, v));
+          })),
+        numInput('شفافية المحتوى المتحرك 0–1', content.opacity ?? 1, '0.05',
+          (v) => editMotionContent('شفافية موشن بلاطة', (c) => {
+            const opacity = Math.max(0, Math.min(1, v));
+            if (opacity === 1) delete c.opacity; else c.opacity = opacity;
+          })),
+        checkInput('تشغيل حركة المحتوى المتحرك', motion.animate, (v) =>
+          editMotion('حركة موشن بلاطة', (m) => { m.animate = v; })),
+        textInput('عنوان المحتوى المتحرك', motion.title, (v) =>
+          editMotion('عنوان موشن بلاطة', (m) => { m.title = v; },
+            `tile-motion-title:${first.id}`)),
+        textInput('عنوان فرعي للمحتوى المتحرك', motion.subtitle, (v) =>
+          editMotion('عنوان موشن بلاطة', (m) => { m.subtitle = v; },
+            `tile-motion-sub:${first.id}`)),
+        textInput('تسميات المحتوى المتحرك (بفواصل)', motion.labels.join('، '),
+          (v) => editMotion('تسميات موشن بلاطة', (m) => {
+            m.labels = v.split(/[,،]/).map((x) => x.trim())
+              .filter(Boolean).slice(0, 24);
+          }, `tile-motion-labels:${first.id}`)),
+        textInput('قيم المحتوى المتحرك (بفواصل)', motion.values.join(', '),
+          (v) => {
+            const values = parseNumbers(v);
+            if (!values) {
+              this.host.status('قيم المحتوى المتحرك أرقام مفصولة بفواصل', true);
+              this.host.render();
+              return;
+            }
+            editMotion('قيم موشن بلاطة', (m) => { m.values = values; });
+          }),
+        textInput('وحدة المحتوى المتحرك', motion.unit, (v) =>
+          editMotion('وحدة موشن بلاطة', (m) => { m.unit = v.slice(0, 24); },
+            `tile-motion-unit:${first.id}`)),
+        numInput('منازل عشرية للمحتوى المتحرك', motion.decimals, '1', (v) =>
+          editMotion('منازل موشن بلاطة', (m) => {
+            m.decimals = Math.max(0, Math.min(4, Math.round(v)));
+          })),
+        numInput('حجم خط المحتوى المتحرك', motion.fontSize, '1', (v) =>
+          editMotion('خط موشن بلاطة', (m) => {
+            m.fontSize = Math.max(12, Math.min(200, v));
+          })),
+        colorInput('لون نص المحتوى المتحرك', motion.textColor, (v) =>
+          editMotion('لون نص موشن بلاطة', (m) => { m.textColor = v; },
+            `tile-motion-text:${first.id}`)),
+        colorInput('خلفية المحتوى المتحرك', motion.backgroundColor, (v) =>
+          editMotion('خلفية موشن بلاطة', (m) => { m.backgroundColor = v; },
+            `tile-motion-bg:${first.id}`)),
+        numInput('شفافية خلفية المحتوى المتحرك 0–1',
+          motion.backgroundOpacity, '0.05', (v) =>
+            editMotion('خلفية موشن بلاطة', (m) => {
+              m.backgroundOpacity = Math.max(0, Math.min(1, v));
+            })),
+        numInput('استدارة زوايا المحتوى المتحرك', motion.cornerRadius, '1',
+          (v) => editMotion('زوايا موشن بلاطة', (m) => {
+            m.cornerRadius = Math.max(0, Math.min(200, v));
+          })),
+      );
+      // Per-value colours (bar/line/pie/counter/progress/route/stat):
+      // one colour input per value, cycling like the renderer does.
+      const colorCount = Math.max(1, Math.min(8,
+        motion.kind === 'route' ? 1 : motion.values.length || 1));
+      for (let i = 0; i < colorCount; i++) {
+        const index = i;
+        children.push(colorInput(
+          colorCount > 1
+            ? `لون المحتوى المتحرك ${index + 1}` : 'لون المحتوى المتحرك',
+          motion.colors[index % motion.colors.length] ?? '#2563eb',
+          (v) => editMotion('ألوان موشن بلاطة', (m) => {
+            while (m.colors.length <= index) {
+              m.colors.push(m.colors[m.colors.length - 1] ?? '#2563eb');
+            }
+            m.colors[index] = v;
+          }, `tile-motion-color:${first.id}:${index}`)));
+      }
     }
     if (content.type === 'background') {
       children.push(
@@ -1062,23 +1480,8 @@ export class TilesUi {
     const row = el('div', 'panel-actions tiles-actions');
     row.append(
       panelButton('دخول متدرج لكل البلاطات',
-        'نفس حركة الدخول لكل بلاطة بتأخير متزايد حسب الترتيب', () => {
-          const preset = anim.in.preset === 'none' ? 'fade' : anim.in.preset;
-          this.mutateComposer(clip.id, 'دخول متدرج للبلاطات', (composer) => {
-            [...composer.tiles].sort((a, b) => a.z - b.z)
-              .forEach((t, i) => {
-                if (t.locked) return;
-                t.animation = {
-                  in: {
-                    preset, startFrame: i * 6,
-                    durationFrames: anim.in.durationFrames,
-                    easing: anim.in.easing,
-                  },
-                  ...(t.animation?.out ? { out: t.animation.out } : {}),
-                };
-              });
-          });
-        }),
+        'نفس حركة الدخول لكل بلاطة بتأخير متزايد — الضبط من «انتقالات البلاطات الجماعية»',
+        () => this.applyStaggerEntrance(clip, localFrame)),
       panelButton('إلغاء حركات كل البلاطات', 'إزالة حركات الدخول والخروج عن الكل',
         () => {
           this.mutateComposer(clip.id, 'إلغاء حركات البلاطات', (composer) => {
@@ -1283,6 +1686,30 @@ export class TilesUi {
         () => this.applyCount(count), previewFor(tileCountRects(count)),
         `tiles-count:${count}`));
     }
+    if (!query || 'رسم تقسيم حر خطوط'.includes(query)) {
+      out.push(makeCard('رسم تقسيم حر من الصفر',
+        'ارسم خطوط التقسيم بالماوس على المعاينة وتنشأ البلاطات من المناطق',
+        () => {
+          const state = this.host.state();
+          const seq = activeSequence(state);
+          const existing = state.session.selection[0]
+            ? findClip(seq, state.session.selection[0]) : undefined;
+          if (existing?.clip.kind === 'tiles') {
+            // Draw over the current composer; contents map by order.
+            this.startDrawSplit(existing.clip);
+            return;
+          }
+          this.applyTemplate('tiles-single');
+          const after = this.host.state();
+          const found = after.session.selection[0]
+            ? findClip(activeSequence(after), after.session.selection[0])
+            : undefined;
+          if (found?.clip.kind === 'tiles') this.startDrawSplit(found.clip);
+        },
+        previewFor([{ x: 0, y: 0, w: 0.62, h: 1 },
+          { x: 0.62, y: 0, w: 0.38, h: 0.45 },
+          { x: 0.62, y: 0.45, w: 0.38, h: 0.55 }])));
+    }
     for (const template of this.host.preferences().tileTemplates) {
       if (query && !template.name.toLowerCase().includes(query)) continue;
       out.push(makeCard(`قالب شخصي: ${template.name}`,
@@ -1416,6 +1843,58 @@ export class TilesUi {
         this.overlayTiles.delete(id);
       }
     }
+    this.syncDrawOverlay(root);
+  }
+
+  /** Free-draw split lines + confirm/cancel toolbar on the overlay. */
+  private syncDrawOverlay(root: HTMLDivElement): void {
+    root.classList.toggle('tiles-drawing', this.drawMode);
+    root.querySelectorAll('.tiles-draw-line, .tiles-draw-toolbar')
+      .forEach((node) => node.remove());
+    if (!this.drawMode) return;
+    const lines = this.drawCurrent
+      ? [...this.drawLines, this.drawCurrent] : this.drawLines;
+    for (const line of lines) {
+      const vertical = Math.abs(line.x2 - line.x1)
+        <= Math.abs(line.y2 - line.y1);
+      const node = el('div', 'tiles-draw-line');
+      if (vertical) {
+        const x = (line.x1 + line.x2) / 2;
+        const top = Math.min(line.y1, line.y2);
+        node.style.left = `calc(${x * 100}% - 1.5px)`;
+        node.style.top = `${top * 100}%`;
+        node.style.width = '3px';
+        node.style.height = `${Math.abs(line.y2 - line.y1) * 100}%`;
+      } else {
+        const y = (line.y1 + line.y2) / 2;
+        const left = Math.min(line.x1, line.x2);
+        node.style.top = `calc(${y * 100}% - 1.5px)`;
+        node.style.left = `${left * 100}%`;
+        node.style.height = '3px';
+        node.style.width = `${Math.abs(line.x2 - line.x1) * 100}%`;
+      }
+      root.append(node);
+    }
+    const { rects, applied } = tileRectsFromDrawnLines(this.drawLines);
+    const bar = el('div', 'tiles-draw-toolbar');
+    bar.append(el('span', undefined,
+      this.drawLines.length === 0
+        ? 'اسحب لرسم خط تقسيم على المعاينة'
+        : `${this.drawLines.length} خط · ${applied > 0 ? rects.length : 1} منطقة`));
+    const confirm = panelButton('تأكيد التقسيم',
+      'إنشاء البلاطات من المناطق المرسومة (عملية تراجع واحدة)',
+      () => this.confirmDrawSplit());
+    confirm.classList.add('primary');
+    confirm.id = 'btn-tiles-draw-confirm';
+    const undoLine = panelButton('حذف آخر خط', 'إزالة آخر خط مرسوم', () => {
+      this.drawLines.pop();
+      this.host.render();
+    });
+    const cancel = panelButton('إلغاء', 'إلغاء رسم التقسيم (Esc)',
+      () => this.cancelDrawSplit());
+    cancel.id = 'btn-tiles-draw-cancel';
+    bar.append(confirm, undoLine, cancel);
+    root.append(bar);
   }
 
   private overlayPoint(
@@ -1439,6 +1918,21 @@ export class TilesUi {
     const clip = this.activeComposerClip();
     if (!clip?.tileComposer) return;
     const point = this.overlayPoint(ev, canvas);
+    if (this.drawMode) {
+      if ((ev.target as HTMLElement).closest('.tiles-draw-toolbar')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const clamped = {
+        x: Math.max(0, Math.min(1, point.x)),
+        y: Math.max(0, Math.min(1, point.y)),
+      };
+      this.drawCurrent = {
+        x1: clamped.x, y1: clamped.y, x2: clamped.x, y2: clamped.y,
+      };
+      try { this.overlay?.setPointerCapture(ev.pointerId); } catch { /* synthetic */ }
+      this.host.render();
+      return;
+    }
     const composer = clip.tileComposer;
     // Full rect (not gap-inset): clicking exactly on a shared boundary
     // must select a tile and start the edge drag, not fall in the gap.
@@ -1483,6 +1977,13 @@ export class TilesUi {
   }
 
   private overlayPointerMove(ev: PointerEvent, canvas: HTMLCanvasElement): void {
+    if (this.drawMode && this.drawCurrent) {
+      const point = this.overlayPoint(ev, canvas);
+      this.drawCurrent.x2 = Math.max(0, Math.min(1, point.x));
+      this.drawCurrent.y2 = Math.max(0, Math.min(1, point.y));
+      this.host.render();
+      return;
+    }
     const drag = this.drag;
     if (!drag) return;
     const clip = this.activeComposerClip();
@@ -1546,6 +2047,17 @@ export class TilesUi {
   }
 
   private overlayPointerUp(ev: PointerEvent): void {
+    if (this.drawMode && this.drawCurrent) {
+      const line = this.drawCurrent;
+      this.drawCurrent = null;
+      if (Math.hypot(line.x2 - line.x1, line.y2 - line.y1) >= 0.03) {
+        this.drawLines.push(line);
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.host.render();
+      return;
+    }
     if (this.drag?.moved) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1555,6 +2067,16 @@ export class TilesUi {
   }
 
   private overlayKeyDown(ev: KeyboardEvent): void {
+    if (this.drawMode) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        this.cancelDrawSplit();
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        this.confirmDrawSplit();
+      }
+      return;
+    }
     const clip = this.activeComposerClip();
     if (!clip) return;
     const step = ev.shiftKey ? 0.001 : 0.01;

@@ -20,6 +20,7 @@ import {
   type BackgroundDrawOp, type SocialSymbolId, type VfxElement,
 } from '../core/content51.js';
 import { uiStateList58 } from './ui58-state.js';
+import { makePointerDraggable59 } from './ui59-drop.js';
 import {
   BACKGROUNDS_52, CINEMATIC_PRESETS_52, PARTICLES_52, TEMPLATES_52,
   TRANSITIONS_52, backgroundGeometry52, cinematicById52, defaultBackground52,
@@ -2326,6 +2327,7 @@ export class VisualBrowser54 {
     card.addEventListener('blur', () => {
       if (this.activeCanvas === canvas) this.stopAnimation();
     });
+    makePointerDraggable59(card, { v: 1, source: 'browser', ref: item.id });
     card.addEventListener('dragstart', (ev) => {
       ev.dataTransfer?.setData(BROWSER_DRAG_MIME, browserDragPayload(item));
       ev.dataTransfer?.setData('text/plain', item.id);

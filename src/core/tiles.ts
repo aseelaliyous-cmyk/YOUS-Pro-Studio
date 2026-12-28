@@ -88,7 +88,15 @@ export type TileContent =
   }
   | { type: 'text'; text: string; textStyle: TextStyle; transform: TileContentTransform }
   | { type: 'color'; color: string; color2?: string; angleDeg?: number }
-  | { type: 'motion'; motion: MotionStyle; transform: TileContentTransform }
+  | {
+    type: 'motion'; motion: MotionStyle; transform: TileContentTransform;
+    /** Playback speed multiplier for the motion animation (absent = 1). */
+    speed?: number;
+    /** Animation direction (absent = 'normal'). */
+    direction?: 'normal' | 'reverse';
+    /** Extra opacity multiplier for the motion content (absent = 1). */
+    opacity?: number;
+  }
   | { type: 'background'; background: BackgroundStyle; transform: TileContentTransform };
 
 export type TileAnimPreset =
@@ -937,6 +945,229 @@ export function tileSourceFrame(
   return Math.max(0, frame);
 }
 
+
+/**
+ * Effective motion-animation progress inside a tile: the tile-local
+ * progress scaled by the content speed and optionally reversed.
+ * Absent speed/direction (older projects) = identity.
+ */
+export function tileMotionProgress(
+  progress: number,
+  content: Extract<TileContent, { type: 'motion' }>,
+): number {
+  const speed = content.speed ?? 1;
+  const scaled = clamp(progress, 0, 1) * speed;
+  return content.direction === 'reverse'
+    ? clamp(1 - scaled, 0, 1)
+    : clamp(scaled, 0, 1);
+}
+
+// ------------------------------------------------- free-draw split (draw lines)
+
+/** One user-drawn split line in frame fractions (0..1). */
+export interface TileDrawLine {
+  x1: number; y1: number; x2: number; y2: number;
+}
+
+/**
+ * Regions created by drawing split lines on an empty frame
+ * (guillotine subdivision): lines are snapped to their dominant axis;
+ * each line splits every current region it crosses through (the
+ * segment must cover at least 55% of the region's span on the other
+ * axis, so a short stroke inside one region splits only that region
+ * across its full span). The result always partitions the frame
+ * exactly — regions never overlap and their areas sum to 1.
+ * Lines that would create slivers below the minimum tile size, or
+ * exceed the tile cap, are ignored (reported via `ignored`).
+ */
+export function tileRectsFromDrawnLines(
+  lines: readonly TileDrawLine[],
+): { rects: TileRect[]; applied: number; ignored: number } {
+  let rects: TileRect[] = [{ x: 0, y: 0, w: 1, h: 1 }];
+  let applied = 0;
+  let ignored = 0;
+  for (const raw of lines) {
+    const x1 = clamp(raw.x1, 0, 1), y1 = clamp(raw.y1, 0, 1);
+    const x2 = clamp(raw.x2, 0, 1), y2 = clamp(raw.y2, 0, 1);
+    const vertical = Math.abs(x2 - x1) <= Math.abs(y2 - y1);
+    const next: TileRect[] = [];
+    let splitAny = false;
+    for (const r of rects) {
+      if (vertical) {
+        const x = (x1 + x2) / 2;
+        const lo = Math.min(y1, y2), hi = Math.max(y1, y2);
+        const overlap = Math.min(hi, r.y + r.h) - Math.max(lo, r.y);
+        if (x > r.x + TILE_LIMITS.minSize && x < r.x + r.w - TILE_LIMITS.minSize
+          && overlap >= r.h * 0.55
+          && rects.length + next.length < TILE_LIMITS.maxTiles + 1) {
+          next.push(
+            { ...r, w: x - r.x },
+            { ...r, x, w: r.x + r.w - x },
+          );
+          splitAny = true;
+          continue;
+        }
+      } else {
+        const y = (y1 + y2) / 2;
+        const lo = Math.min(x1, x2), hi = Math.max(x1, x2);
+        const overlap = Math.min(hi, r.x + r.w) - Math.max(lo, r.x);
+        if (y > r.y + TILE_LIMITS.minSize && y < r.y + r.h - TILE_LIMITS.minSize
+          && overlap >= r.w * 0.55) {
+          next.push(
+            { ...r, h: y - r.y },
+            { ...r, y, h: r.y + r.h - y },
+          );
+          splitAny = true;
+          continue;
+        }
+      }
+      next.push(r);
+    }
+    if (splitAny && next.length <= TILE_LIMITS.maxTiles) {
+      rects = next;
+      applied++;
+    } else {
+      ignored++;
+    }
+  }
+  // Reading order (top-to-bottom rows, left-to-right) so preserved
+  // content maps predictably onto the drawn regions.
+  rects.sort((a, b) => (Math.abs(a.y - b.y) > 1e-9 ? a.y - b.y : a.x - b.x));
+  return { rects, applied, ignored };
+}
+
+// ------------------------------------------- group transitions between layouts
+
+export interface TileGroupTransitionOptions {
+  /** Composer-local frame where the transition starts. */
+  startFrame: number;
+  durationFrames: number;
+  easing: TileEasing;
+  /** Extra delay per tile in z order (staggered group motion). */
+  staggerFrames?: number;
+}
+
+/**
+ * Animate tiles from their current rects to target rects (layout
+ * change or position swap) with real x/y/w/h keyframes sampled from
+ * the easing curve, so preview and export share the motion and the
+ * user can still edit the keyframes afterwards. The tile's base rect
+ * becomes the target; keyframes hold the start rect before the
+ * transition. Locked tiles are skipped and reported. One call = one
+ * undo step at the UI layer.
+ */
+export function animateTilesToRects(
+  tiles: readonly Tile[],
+  targets: ReadonlyMap<string, TileRect>,
+  options: TileGroupTransitionOptions,
+): { tiles: Tile[]; animated: number; skippedLocked: number } {
+  const duration = Math.max(1, Math.round(options.durationFrames));
+  const start = Math.max(0, Math.round(options.startFrame));
+  const stagger = Math.max(0, Math.round(options.staggerFrames ?? 0));
+  const ordered = [...tiles].sort((a, b) => a.z - b.z);
+  const orderIndex = new Map(ordered.map((t, i) => [t.id, i]));
+  let animated = 0;
+  let skippedLocked = 0;
+  const out = tiles.map((tile) => {
+    const target = targets.get(tile.id);
+    if (!target) return clone(tile);
+    if (tile.locked) { skippedLocked++; return clone(tile); }
+    const next = clone(tile);
+    const from = { ...tile.rect };
+    const to = clampTileRect({ ...target });
+    const delay = stagger * (orderIndex.get(tile.id) ?? 0);
+    const steps = Math.max(2, Math.min(16, duration));
+    const keyframes = { ...(next.keyframes ?? {}) };
+    for (const prop of ['x', 'y', 'w', 'h'] as const) {
+      const track: { frame: number; value: number; easing: 'linear' }[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const eased = tileEasingAt(options.easing, t);
+        track.push({
+          frame: start + delay + Math.round(t * duration),
+          value: from[prop] + (to[prop] - from[prop]) * eased,
+          easing: 'linear',
+        });
+      }
+      // De-duplicate frames when duration < steps.
+      const dedup = track.filter((kf, i) =>
+        i === 0 || kf.frame > track[i - 1]!.frame);
+      if (dedup.length > 0 && dedup[dedup.length - 1]!.frame
+        < start + delay + duration) {
+        dedup.push({
+          frame: start + delay + duration, value: to[prop], easing: 'linear',
+        });
+      }
+      keyframes[prop] = dedup;
+    }
+    next.keyframes = keyframes;
+    next.rect = to;
+    animated++;
+    return next;
+  });
+  return { tiles: out, animated, skippedLocked };
+}
+
+/**
+ * Swap/rotate tile positions as an animated group transition: each
+ * listed tile moves to the next listed tile's rect (two tiles = a
+ * straight swap). Content, style and timing stay with the tile.
+ */
+export function swapTilePositions(
+  tiles: readonly Tile[], ids: readonly string[],
+  options: TileGroupTransitionOptions,
+): { tiles: Tile[]; animated: number; skippedLocked: number } {
+  const listed = ids
+    .map((id) => tiles.find((t) => t.id === id))
+    .filter((t): t is Tile => Boolean(t));
+  if (listed.length < 2) {
+    fail('تبديل المواقع يحتاج بلاطتين على الأقل');
+  }
+  const targets = new Map<string, TileRect>();
+  listed.forEach((tile, i) => {
+    targets.set(tile.id, { ...listed[(i + 1) % listed.length]!.rect });
+  });
+  return animateTilesToRects(tiles, targets, options);
+}
+
+/**
+ * Staggered group entrance: the same entrance preset for every
+ * unlocked tile, delayed by `staggerFrames` per tile in z order
+ * (or reverse z order). Exit animations are preserved.
+ */
+export function staggerTileEntrance(
+  tiles: readonly Tile[],
+  options: {
+    preset: TileAnimPreset; durationFrames: number;
+    easing: TileEasing; staggerFrames: number;
+    startFrame?: number; reverseOrder?: boolean;
+  },
+): { tiles: Tile[]; applied: number; skippedLocked: number } {
+  const ordered = [...tiles].sort((a, b) => a.z - b.z);
+  if (options.reverseOrder) ordered.reverse();
+  const indexOf = new Map(ordered.map((t, i) => [t.id, i]));
+  let applied = 0;
+  let skippedLocked = 0;
+  const out = tiles.map((tile) => {
+    if (tile.locked) { skippedLocked++; return clone(tile); }
+    const next = clone(tile);
+    next.animation = {
+      in: {
+        preset: options.preset,
+        startFrame: Math.max(0, Math.round(options.startFrame ?? 0))
+          + Math.max(0, Math.round(options.staggerFrames))
+            * (indexOf.get(tile.id) ?? 0),
+        durationFrames: Math.max(1, Math.round(options.durationFrames)),
+        easing: options.easing,
+      },
+      ...(tile.animation?.out ? { out: clone(tile.animation.out) } : {}),
+    };
+    applied++;
+    return next;
+  });
+  return { tiles: out, applied, skippedLocked };
+}
+
 // --------------------------------------------------------------- validation
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -1047,7 +1278,8 @@ function validateTextStyleTile(v: unknown, path: string): TextStyle {
   const o = obj(v, path, ['fontFamily', 'fontSize', 'fontWeight', 'color', 'direction',
     'align', 'lineHeight', 'boxWidth', 'boxHeight', 'strokeColor', 'strokeWidth',
     'shadowColor', 'shadowBlur', 'shadowOffsetX', 'shadowOffsetY',
-    'backgroundColor', 'backgroundOpacity', 'padding', 'cornerRadius', 'filters']);
+    'backgroundColor', 'backgroundOpacity', 'padding', 'cornerRadius', 'filters',
+    'letterSpacingEm']);
   const family = str(o.fontFamily, `${path}.fontFamily`, 128);
   if (/[<>"'\\;{}()]/.test(family)) fail(`${path}.fontFamily: اسم خط غير آمن`);
   const weight = int(o.fontWeight, `${path}.fontWeight`, 400, 700);
@@ -1078,6 +1310,9 @@ function validateTextStyleTile(v: unknown, path: string): TextStyle {
     cornerRadius: num(o.cornerRadius, `${path}.cornerRadius`, 0, 400),
     ...(o.filters !== undefined
       ? { filters: normalizeTextFilters(o.filters as never) } : {}),
+    ...(o.letterSpacingEm !== undefined
+      ? { letterSpacingEm: num(o.letterSpacingEm, `${path}.letterSpacingEm`, -0.05, 0.5) }
+      : {}),
   };
 }
 function validateBackgroundTile(v: unknown, path: string): BackgroundStyle {
@@ -1143,13 +1378,21 @@ function validateContent(v: unknown, path: string): TileContent {
       };
     }
     case 'motion': {
-      const o = obj(v, path, ['type', 'motion', 'transform']);
+      const o = obj(v, path, ['type', 'motion', 'transform',
+        'speed', 'direction', 'opacity']);
       let motion: MotionStyle;
       try { motion = validateMotionStyle(o.motion); }
       catch (e) { fail(`${path}.motion: ${e instanceof Error ? e.message : 'غير صالح'}`); }
       return {
         type: 'motion', motion: motion!,
         transform: validateContentTransform(o.transform, `${path}.transform`),
+        ...(o.speed !== undefined
+          ? { speed: num(o.speed, `${path}.speed`, 0.05, 20) } : {}),
+        ...(o.direction !== undefined
+          ? { direction: oneOf(o.direction, `${path}.direction`,
+            ['normal', 'reverse'] as const) } : {}),
+        ...(o.opacity !== undefined
+          ? { opacity: num(o.opacity, `${path}.opacity`, 0, 1) } : {}),
       };
     }
     case 'background': {

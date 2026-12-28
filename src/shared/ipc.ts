@@ -97,6 +97,8 @@ export interface OpenProjectResult {
   canceled: boolean;
   project?: Project;
   fileName?: string;
+  /** Set when the main file was corrupt and a .bak copy was loaded. */
+  recoveredFromBackup?: boolean;
 }
 export interface SaveProjectResult {
   canceled: boolean;

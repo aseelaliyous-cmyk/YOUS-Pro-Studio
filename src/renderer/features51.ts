@@ -968,9 +968,11 @@ export class Features51 {
       list.append(sectionTitle('بناء تلقائي — عملية واحدة قابلة للتراجع'));
       list.append(
         libCard51('مونتاج تلقائي', 'من وسائط المكتبة على مدة ثابتة أو إيقاع BPM مع انتقالات وعنوان',
-          () => this.openMontageModal(false)),
+          () => this.openMontageModal(false), undefined, undefined,
+          { v: 1, source: 'montage', ref: 'auto' }),
         libCard51('عرض صور Ken Burns', 'صور متسلسلة بحركة زوم/انزلاق متناوبة وتلاشٍ ناعم',
-          () => this.openMontageModal(true)),
+          () => this.openMontageModal(true), undefined, undefined,
+          { v: 1, source: 'montage', ref: 'kenburns' }),
       );
       return true;
     }

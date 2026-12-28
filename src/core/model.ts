@@ -196,6 +196,8 @@ export interface TextStyle {
   cornerRadius: number;
   /** 5.1 text filters (shadow/glow/outline/gradient). */
   filters?: TextFilterSettings;
+  /** Extra letter spacing in em (absent = 0; older projects unchanged). */
+  letterSpacingEm?: number;
 }
 export interface ShapeStyle {
   /** Stable catalog id from the user-supplied Word_Shapes_2 stickers. */

@@ -7,6 +7,7 @@
 // yous bridge); this module never invents placeholder media.
 import type { MediaAsset } from '../core/model.js';
 import type { WaveformResult } from '../shared/ipc.js';
+import { makePointerDraggable59 } from './ui59-drop.js';
 
 export type LibraryViewMode = 'grid' | 'list';
 export type LibraryCategory =
@@ -844,6 +845,9 @@ export class Library54 {
         this.host.selectAsset(asset.id);
       }
     });
+    if (asset.state !== 'unsupported') {
+      makePointerDraggable59(node, { v: 1, source: 'asset', ref: asset.id });
+    }
     node.addEventListener('dragstart', (ev) => {
       const payload = dragPayloadForAsset(asset.id);
       ev.dataTransfer?.setData(payload.type, payload.value);

@@ -90,11 +90,30 @@ export async function saveProjectToFile(targetPath: string, project: Project): P
   await atomicWriteFile(targetPath, serializeProject(project));
 }
 
-export async function loadProjectFromFile(targetPath: string): Promise<{ project: Project; meta: ProjectMeta }> {
-  const stat = await fs.stat(targetPath);
-  if (!stat.isFile()) throw new Error('project path is not a file');
-  if (stat.size > MAX_PROJECT_FILE_BYTES) throw new Error('project file too large');
-  return deserializeProject(await fs.readFile(targetPath));
+export async function loadProjectFromFile(
+  targetPath: string,
+): Promise<{ project: Project; meta: ProjectMeta; recoveredFromBackup?: string }> {
+  const tryLoad = async (filePath: string) => {
+    const stat = await fs.stat(filePath);
+    if (!stat.isFile()) throw new Error('project path is not a file');
+    if (stat.size > MAX_PROJECT_FILE_BYTES) throw new Error('project file too large');
+    return deserializeProject(await fs.readFile(filePath));
+  };
+  try {
+    return await tryLoad(targetPath);
+  } catch (mainError) {
+    // Corrupt/truncated main file: fall back to the rotating .bak
+    // copies written by atomicWriteFile (newest first). The original
+    // error is rethrown when no backup loads either.
+    for (let i = 1; i <= 5; i++) {
+      const backupPath = `${targetPath}.bak${i}`;
+      try {
+        const loaded = await tryLoad(backupPath);
+        return { ...loaded, recoveredFromBackup: backupPath };
+      } catch { /* try the next older backup */ }
+    }
+    throw mainError;
+  }
 }
 
 // ------------------------------------------------------------- recovery

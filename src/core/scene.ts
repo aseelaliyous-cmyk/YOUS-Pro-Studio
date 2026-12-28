@@ -60,7 +60,7 @@ import {
   MOTION_BLUR_LIMITS61, isMotionBlurActive61, motionBlurOffsets61,
 } from './motion61.js';
 import {
-  evaluateTile, tileSourceFrame, tileStyleOf,
+  evaluateTile, tileMotionProgress, tileSourceFrame, tileStyleOf,
   type TileLayerGeometry,
 } from './tiles.js';
 
@@ -1054,6 +1054,8 @@ function evaluateSceneInternal(
           } else if (content.type === 'motion') {
             layers.push({
               ...tileBase, kind: 'motion',
+              opacity: tileBase.opacity * (content.opacity ?? 1),
+              progress: tileMotionProgress(tileBase.progress ?? 0, content),
               motion: { ...content.motion, width: box.width, height: box.height },
             });
           } else if (content.type === 'background') {
