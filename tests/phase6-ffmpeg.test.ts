@@ -124,12 +124,14 @@ test('bundledCandidateDirs order: env override, resources, vendor', () => {
     appPath: '/proj/v5',
     platform: 'linux', arch: 'x64',
   });
+  // Expectations built with path.join/resolve so the test also passes on
+  // Windows, where separators and drive letters differ from POSIX.
   assert.deepEqual(dirs, [
-    '/opt/ff',
-    '/app/resources/ffmpeg',
-    '/app/resources/ffmpeg/linux-x64',
-    '/proj/v5/vendor/ffmpeg/linux-x64',
-    '/proj/vendor/ffmpeg/linux-x64',
+    path.resolve('/opt/ff'),
+    path.join('/app/resources', 'ffmpeg'),
+    path.join('/app/resources', 'ffmpeg', 'linux-x64'),
+    path.join('/proj/v5', 'vendor', 'ffmpeg', 'linux-x64'),
+    path.join('/proj/v5', '..', 'vendor', 'ffmpeg', 'linux-x64'),
   ]);
   assert.equal(platformKey('win32', 'x64'), 'windows-x64');
   assert.equal(platformKey('darwin', 'arm64'), 'macos-arm64');
