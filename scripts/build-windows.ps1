@@ -121,7 +121,31 @@ try {
 
         if (-not $SkipTests) {
             Invoke-Step 'Unit and integration tests' {
-                npm test
+                # Capture output so failing test names surface as CI
+                # annotations (the full log needs a signed-in session).
+                $TestLog = Join-Path $Root 'npm-test.log'
+                cmd /c "npm test > `"$TestLog`" 2>&1"
+                $TestExit = $LASTEXITCODE
+                Get-Content -LiteralPath $TestLog | ForEach-Object { Write-Host $_ }
+                if ($TestExit -ne 0) {
+                    $FailLines = Select-String -LiteralPath $TestLog `
+                        -Pattern '✖|not ok|AssertionError|Error:|error TS|FAIL' |
+                        Select-Object -First 20
+                    foreach ($Line in $FailLines) {
+                        $Msg = $Line.Line.Trim()
+                        if ($Msg.Length -gt 300) { $Msg = $Msg.Substring(0, 300) }
+                        $Msg = $Msg.Replace('%', '%25').Replace("`r", ' ').Replace("`n", ' ')
+                        Write-Host "::error title=Failing test output::$Msg"
+                    }
+                    if (-not $FailLines) {
+                        $Tail = Get-Content -LiteralPath $TestLog -Tail 15
+                        foreach ($Line in $Tail) {
+                            $Msg = "$Line".Trim().Replace('%', '%25')
+                            if ($Msg) { Write-Host "::error title=Test output tail::$Msg" }
+                        }
+                    }
+                    $global:LASTEXITCODE = $TestExit
+                }
             }
         }
 
