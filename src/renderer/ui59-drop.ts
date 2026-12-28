@@ -23,7 +23,7 @@ export const DROP_MIME59 = 'application/x-youspro-drop59';
 
 export type DropSource59 =
   | 'browser' | 'text-preset' | 'template' | 'background-preset'
-  | 'font' | 'layout' | 'shape' | 'asset';
+  | 'font' | 'layout' | 'shape' | 'asset' | 'tiles';
 
 export interface DropPayload59 {
   v: 1;
@@ -38,7 +38,7 @@ export function encodeDrop59(payload: DropPayload59): string {
 
 const SOURCES59: readonly string[] = [
   'browser', 'text-preset', 'template', 'background-preset',
-  'font', 'layout', 'shape', 'asset',
+  'font', 'layout', 'shape', 'asset', 'tiles',
 ];
 
 export function parseDrop59(raw: string | null | undefined): DropPayload59 | null {
@@ -63,7 +63,7 @@ export type DropAction59 = 'create' | 'apply-clip' | 'font' | 'layout';
  *  transition/animation/effect/cinematic families (id prefixes). */
 export function classifyDrop59(payload: DropPayload59): DropAction59 {
   if (payload.source === 'font') return 'font';
-  if (payload.source === 'layout') return 'layout';
+  if (payload.source === 'layout' || payload.source === 'tiles') return 'layout';
   if (payload.source === 'browser') {
     const prefix = payload.ref.split(':')[0] ?? '';
     if (['tr51', 'tr52', 'anim51', 'fx51', 'cine52'].includes(prefix)) {

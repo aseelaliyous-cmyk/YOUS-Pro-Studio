@@ -7,7 +7,7 @@ import {
   type ClipKeyframes, type ColorGrade, type DuckingSettings, type MasterAudio,
   type SequenceCaptions, type StabilizationAnalysis, type StabilizationSettings,
   type ClipMask, type Track, type TrackAudio, type TrackKind, type TrackingAnalysis,
-  type TrackingLink, type TransitionIn,
+  type TrackingLink, type TransitionIn, type TileComposer,
   type MotionStyle, type VfxStyle, type ClipEffects, type FreeMask,
   type SkewQuad, type SpeedCurve, type AudioFxSettings, type LayerStyle59,
   type BlurBrushMask52, type VectorShape52, type ParticleStyle52,
@@ -18,6 +18,7 @@ import {
   offsetKeyframes, splitTrackAtFrame, type KeyframeTrack,
 } from './keyframes.js';
 import { validateProject } from './validate.js';
+import { splitTileComposerAt } from './tiles.js';
 
 export class CommandError extends Error {
   constructor(readonly code: string, message: string) {
@@ -138,7 +139,7 @@ function getClip(state: EditorState, clipId: string): { seq: Sequence; track: Tr
 
 /** Track/clip kind compatibility (exported for bulk layer moves, 5.9). */
 export function compatible(track: Track, clip: Clip, state: EditorState): boolean {
-  if (clip.kind === 'motion' || clip.kind === 'vfx' || clip.kind === 'vector' || clip.kind === 'particles') return track.kind === 'video';
+  if (clip.kind === 'motion' || clip.kind === 'vfx' || clip.kind === 'vector' || clip.kind === 'particles' || clip.kind === 'tiles') return track.kind === 'video';
   if (track.kind === 'adjustment') return clip.kind === 'adjustment';
   if (track.kind === 'caption') return clip.kind === 'caption';
   if (clip.kind === 'adjustment' || clip.kind === 'caption') return false;
@@ -249,6 +250,7 @@ export interface AddClipInput {
   particles52?: ParticleStyle52;
   transition52?: Transition52In;
   cinematic52?: CinematicPreset52;
+  tileComposer?: TileComposer;
   gradeOverride?: ColorGrade;
 }
 
@@ -295,6 +297,7 @@ export function addClip(state: EditorState, input: AddClipInput, idGen: IdGen = 
     if (input.particles52) clip.particles52 = clone(input.particles52);
     if (input.transition52) clip.transition52 = clone(input.transition52);
     if (input.cinematic52) clip.cinematic52 = clone(input.cinematic52);
+    if (input.tileComposer) clip.tileComposer = clone(input.tileComposer);
     if (input.gradeOverride) {
       clip.grade = clone(input.gradeOverride);
       clip.adjustment = {
@@ -616,6 +619,11 @@ export function splitClip(state: EditorState, clipId: string, atFrame: number, i
       if (Object.keys(rightKf).length > 0) right.keyframes = rightKf;
       else delete right.keyframes;
     }
+    if (clip.tileComposer && right.tileComposer) {
+      const halves = splitTileComposerAt(clip.tileComposer, at - clip.startFrame);
+      clip.tileComposer = halves.left;
+      right.tileComposer = halves.right;
+    }
     track.clips.push(right);
     sortTrack(track);
     draft.session.selection = [rightId];
@@ -683,6 +691,8 @@ export interface ClipPatch {
   cinematic52?: CinematicPreset52 | null;
   /** 6.1 temporal motion blur (null clears back to absent/off). */
   motionBlur?: MotionBlurSettings61 | null;
+  /** Advanced Tile Composer document (null clears; kind must be tiles). */
+  tileComposer?: TileComposer | null;
 }
 
 export function updateClipProps(state: EditorState, clipId: string, patch: ClipPatch): EditorState {
@@ -745,7 +755,7 @@ export function updateClipProps(state: EditorState, clipId: string, patch: ClipP
       if (patch.fadeOutFrames === null) delete clip.fadeOutFrames;
       else clip.fadeOutFrames = Math.round(patch.fadeOutFrames);
     }
-    const setOrClear = <K extends 'motion'|'vfx'|'effects'|'freeMask'|'skewQuad'|'speedCurve'|'audioFx'|'blurBrush'|'vectorShape'|'particles52'|'transition52'|'cinematic52'|'layerStyle'|'motionBlur'>(
+    const setOrClear = <K extends 'motion'|'vfx'|'effects'|'freeMask'|'skewQuad'|'speedCurve'|'audioFx'|'blurBrush'|'vectorShape'|'particles52'|'transition52'|'cinematic52'|'layerStyle'|'motionBlur'|'tileComposer'>(
       key: K, value: Clip[K] | null | undefined,
     ): void => {
       if (value === undefined) return;
@@ -766,6 +776,7 @@ export function updateClipProps(state: EditorState, clipId: string, patch: ClipP
     setOrClear('cinematic52', patch.cinematic52);
     setOrClear('layerStyle', patch.layerStyle);
     setOrClear('motionBlur', patch.motionBlur);
+    setOrClear('tileComposer', patch.tileComposer);
     if (patch.parentClipId !== undefined) {
       if (patch.parentClipId === null) delete clip.parentClipId;
       else clip.parentClipId = patch.parentClipId;

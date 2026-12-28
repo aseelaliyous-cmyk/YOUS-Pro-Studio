@@ -71,6 +71,16 @@ export interface Features51Host {
   setActiveSequence(id: string): void;
   mergeAssets(assets: MediaAsset[]): void;
   yous: YousDesktopApi | undefined;
+  /** Advanced Tile Composer library cards (tilesUi), when wired. */
+  tilesLibraryCards?: (helpers: {
+    makeCard: (
+      title: string, desc: string, onClick: () => void,
+      preview: HTMLCanvasElement | undefined, dropRef?: string,
+    ) => HTMLElement;
+    previewFor: (rects: readonly {
+      x: number; y: number; w: number; h: number;
+    }[]) => HTMLCanvasElement;
+  }, query: string) => HTMLElement[];
 }
 
 const reducedMotion = (): boolean =>
@@ -915,7 +925,28 @@ export class Features51 {
       return true;
     }
     if (tab === 'layouts') {
-      list.append(sectionTitle('تقسيم شاشة وفسيفساء — يستخدم أول وسائط بصرية في المكتبة'));
+      if (this.host.tilesLibraryCards) {
+        list.append(sectionTitle(
+          'مؤلّف بلاطات متقدم — بلاطات مستقلة بمحتوى وإطار وتحريك لكل بلاطة'));
+        const colors = ['#2563eb', '#f59e0b', '#10b981', '#ef4444',
+          '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16', '#f97316'];
+        list.append(...this.host.tilesLibraryCards({
+          makeCard: (title, desc, onClick, preview, dropRef) => libCard51(
+            title, desc, onClick, preview, undefined,
+            dropRef ? { v: 1, source: 'tiles', ref: dropRef } : undefined),
+          previewFor: (rects) => livePreview((ctx, w, h) => {
+            ctx.fillStyle = '#0f172a'; ctx.fillRect(0, 0, w, h);
+            rects.forEach((cell, i) => {
+              ctx.fillStyle = colors[i % colors.length]!;
+              ctx.beginPath();
+              ctx.roundRect(cell.x * w + 1, cell.y * h + 1,
+                Math.max(2, cell.w * w - 2), Math.max(2, cell.h * h - 2), 4);
+              ctx.fill();
+            });
+          }),
+        }, query));
+      }
+      list.append(sectionTitle('تخطيطات مقاطع منفصلة (5.1) — يستخدم أول وسائط بصرية في المكتبة'));
       for (const entry of SPLIT_LAYOUT_CATALOG) {
         if (query && !`${entry.nameAr} ${entry.description} ${entry.keywords.join(' ')}`
           .toLowerCase().includes(query)) continue;

@@ -135,6 +135,11 @@ import {
   OnboardingTour54, readOnboardingSeen54, shouldShowOnboarding54,
 } from './ui54-onboarding.js';
 import { Features51 } from './features51.js';
+import { TilesUi } from './tilesUi.js';
+import {
+  mergeTiles as mergeTilesCore, splitTile as splitTileCore,
+  type TileComposer,
+} from '../core/tiles.js';
 import { Features52 } from './features52.js';
 import {
   AdaptivePreviewScale52, ByteLruCache52, CancellationSource52,
@@ -313,6 +318,15 @@ let effectsClipboard61: ClipEffects | null = null;
 let libraryOpen59 = false;
 let transitionDurationSec = 0.5;
 const sequenceStack51: string[] = [];
+const tilesUi = new TilesUi({
+  state: () => store.state,
+  run: (label, fn, coalesce) => run(label, fn, coalesce),
+  status: (msg, isError) => setStatus(msg, isError),
+  render: (light) => render(light ? { light: true } : {}),
+  setSelection: (ids) => store.setSession({ selection: ids }),
+  preferences: () => preferences,
+  updatePreferences: (next, msg) => updatePreferences(next, msg),
+});
 const features51 = new Features51({
   state: () => store.state,
   run: (label, fn, coalesce) => run(label, fn, coalesce),
@@ -326,6 +340,8 @@ const features51 = new Features51({
   },
   mergeAssets: (assets) => mergeAssets(assets),
   yous,
+  tilesLibraryCards: (helpers, query) =>
+    tilesUi.librarySection(helpers.makeCard, helpers.previewFor, query),
 });
 const features52 = new Features52({
   state: () => store.state,
@@ -1989,6 +2005,10 @@ function renderPreview(): void {
     : `${s.name} · ${scene.layers.length} طبقة${scene.warnings.length ? ' · تنبيه: أصول غير متصلة' : ''}`;
   fitPreviewCanvas();
   syncTransformHandles59(isSource ? null : scene);
+  tilesUi.syncOverlay(
+    ui.previewStage, ui.programCanvas,
+    isSource || pickMode || boxPickCallback !== null
+      || features52.editMode !== 'none');
   if (!isSource) {
     pool.sync(scene.layers, scene.audioLayers, store.state.session.playheadFrame, fps(), playing, s.masterAudio, s.ducking);
   }
@@ -3388,6 +3408,7 @@ function renderInspector(): void {
     const kindAr = {
       media: 'مقطع وسائط', sequence: 'تسلسل متداخل', adjustment: 'طبقة تعديل',
       caption: 'كابشن', text: 'نص', shape: 'شكل', background: 'خلفية', motion: 'عنصر موشن', vfx: 'مؤثر بصري', vector: 'شكل متجهي', particles: 'جسيمات/إضاءة',
+      tiles: 'مؤلّف بلاطات',
     }[clip.kind];
     body.append(
       el('div', 'insp-title', clip.name),
@@ -3748,6 +3769,8 @@ function renderInspector(): void {
     }));
     body.append(clipFeatureSection(clip, localFrame));
     body.append(features51.inspectorSection(clip));
+    const tilesSection = tilesUi.inspectorSection(clip);
+    if (tilesSection) body.append(tilesSection);
     const section52 = features52.inspectorSection(clip);
     if (section52) body.append(section52);
     // Phase-5 keyframe diamonds per property + motion/captions shortcuts.
@@ -5048,6 +5071,9 @@ function handleLibraryDrop59(payload: DropPayload59, hit: Hit | null): void {
     case 'layout':
       features51.applySplitLayout(payload.ref as never, frame);
       return;
+    case 'tiles':
+      tilesUi.applyDropRef(payload.ref, frame, trackId);
+      return;
     case 'browser': {
       const item = features52.browserItemById59(payload.ref);
       if (!item) { setStatus('عنصر المكتبة غير معروف', true); return; }
@@ -6256,7 +6282,7 @@ ui.programCanvas.addEventListener('click', (ev) => {
   const scene = evaluateScene(
     store.state.project, s.id, store.state.session.playheadFrame);
   const layers: PreviewLayer59[] = scene.layers.map((layer) => ({
-    clipId: layer.clipId,
+    clipId: layer.tile?.composerClipId ?? layer.clipId,
     kind: layer.kind,
     opacity: layer.opacity,
     transform: layer.transform,
@@ -6268,6 +6294,11 @@ ui.programCanvas.addEventListener('click', (ev) => {
   const clipId = previewHitClip59(
     layers, point, s.width, s.height, (id) => Boolean(findClip(s, id)));
   if (!clipId) return;
+  const hitTileLayer = [...scene.layers].reverse().find(
+    (l) => l.tile?.composerClipId === clipId);
+  if (hitTileLayer?.tile) {
+    tilesUi.selectTile(clipId, hitTileLayer.tile.tileId, ev.shiftKey);
+  }
   const selection = store.state.session.selection;
   if (ev.shiftKey && selection.includes(clipId)) {
     // Shift-toggle off: deselect only, never reveal (5.9).
@@ -9185,6 +9216,232 @@ if (new URLSearchParams(window.location.search).has('smoke')) {
         libraryVisible: visible('#library, .library, #library-list'),
         tabs: document.querySelectorAll('button[data-tab60]').length,
       };
+    },
+
+    /** Advanced Tile Composer verification (smoke only): 3x3 with nine
+     *  distinct staged fixture videos, per-tile border/rotation/crop/
+     *  scale/animation/keyframes, overlay mouse select + shared-edge
+     *  drag, undo/redo, other layouts, split/merge, project round-trip,
+     *  then a real 1080p MP4 export through the streaming path. */
+    async stageTiles(assets: MediaAsset[]): Promise<Record<string, unknown>> {
+      const out: Record<string, unknown> = {};
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      document.querySelectorAll('.modal51-backdrop').forEach((n) => n.remove());
+      document.querySelectorAll<HTMLElement>('.chapters-overlay')
+        .forEach((n) => { n.hidden = true; });
+      document.querySelectorAll('[class*="tour"], [class*="onboarding"]')
+        .forEach((n) => { if (n instanceof HTMLElement) n.remove(); });
+      const fixtures = assets.filter((a) => a.name.startsWith('tile-fixture-'))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      if (fixtures.length !== 9) return { ok: false, error: `fixtures ${fixtures.length}` };
+      const project = makeProject('بلاطات 3×3');
+      const sequence = project.sequences[0]!;
+      sequence.width = 1920;
+      sequence.height = 1080;
+      sequence.fps = { num: 30, den: 1 };
+      project.mediaPool.push(...fixtures);
+      store.load({ project, session: makeSession(project) });
+      selectedAssetId = null;
+      previewQuality = 1;
+      ui.previewQuality.value = '1';
+      setPlayhead(0);
+      render();
+      // Create through the real library path (tilesUi.applyTemplate).
+      tilesUi.applyTemplate('tiles-9-grid');
+      render();
+      let clip = selectedClip()?.clip;
+      if (!clip?.tileComposer) return { ok: false, error: 'composer not created' };
+      const clipId = clip.id;
+      out.createdTiles = clip.tileComposer.tiles.length;
+      out.distinctMedia = new Set(clip.tileComposer.tiles.map(
+        (t) => t.content.type === 'media' ? t.content.mediaId : '')).size;
+      // Per-tile independent settings: border, rotation, opacity, crop,
+      // content scale/offset, source start, speed, mute, animation,
+      // keyframes. One undoable patch.
+      const composer = JSON.parse(JSON.stringify(clip.tileComposer)) as TileComposer;
+      composer.gap = 0.006;
+      composer.backgroundColor = '#0b1020';
+      composer.tiles.forEach((tile, i) => {
+        tile.border = { widthPx: 3 + i, color: '#ffffff', opacity: 0.9 };
+        tile.radiusPx = 10 + i * 2;
+        tile.rotationDeg = (i - 4) * 1.5;
+        tile.opacity = 1 - i * 0.02;
+        tile.animation = {
+          in: {
+            preset: i % 3 === 0 ? 'zoom-in' : i % 3 === 1 ? 'fade' : 'slide-up',
+            startFrame: i * 3, durationFrames: 18, easing: 'ease-out',
+          },
+        };
+        tile.keyframes = {
+          contentScale: [
+            { frame: 0, value: 1, easing: 'linear' },
+            { frame: 59, value: 1.25, easing: 'linear' },
+          ],
+          rotation: [
+            { frame: 0, value: tile.rotationDeg, easing: 'linear' },
+            { frame: 59, value: tile.rotationDeg + 4, easing: 'linear' },
+          ],
+        };
+        if (tile.content.type === 'media') {
+          tile.content.sourceInFrames = i * 5;
+          tile.content.speed = 1;
+          tile.content.muted = i > 0;
+          tile.content.transform.scale = 1.1 + i * 0.03;
+          tile.content.transform.offsetX = (i % 3 - 1) * 0.04;
+          tile.content.transform.crop = {
+            x: 0.05 * (i % 3), y: 0.04 * Math.floor(i / 3),
+            w: 0.9, h: 0.92,
+          };
+        }
+      });
+      run('إعداد بلاطات الاختبار', (st) =>
+        updateClipProps(st, clipId, { tileComposer: composer }));
+      // Trim to 60 frames (2s) for the export.
+      run('تقصير مؤلّف البلاطات', (st) =>
+        updateClipProps(st, clipId, { sourceOut: 60 }));
+      setPlayhead(45);
+      render();
+      await wait(300);
+      clip = selectedClip()?.clip;
+      // tabifyInspector60 dismantles section wrappers into tab units.
+      out.inspectorTilesSection =
+        document.querySelectorAll('.tiles-unit').length >= 5;
+      out.overlayTiles = document.querySelectorAll('.tiles-overlay-tile').length;
+      // Mouse: click centre tile in the overlay, then drag the shared
+      // vertical edge of tile 0 rightwards by 48 CSS px.
+      const overlay = document.querySelector('.tiles-overlay');
+      const tileDivs = [...document.querySelectorAll('.tiles-overlay-tile')];
+      if (overlay && tileDivs.length === 9) {
+        const centre = tileDivs[4]!.getBoundingClientRect();
+        tileDivs[4]!.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, pointerId: 1,
+          clientX: centre.left + centre.width / 2,
+          clientY: centre.top + centre.height / 2,
+        }));
+        overlay.dispatchEvent(new PointerEvent('pointerup', {
+          bubbles: true, pointerId: 1,
+          clientX: centre.left + centre.width / 2,
+          clientY: centre.top + centre.height / 2,
+        }));
+        out.clickedTileSelected = tilesUi.selection.tileIds.length === 1;
+        const before = JSON.parse(JSON.stringify(
+          selectedClip()!.clip.tileComposer!.tiles.map((t) => t.rect)));
+        // Overlay divs are rebuilt on render; re-query before dragging.
+        const freshDivs = [...document.querySelectorAll('.tiles-overlay-tile')];
+        const first = freshDivs[0]!.getBoundingClientRect();
+        const edgeX = first.right - 2;
+        const midY = first.top + first.height / 2;
+        freshDivs[0]!.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, pointerId: 2, clientX: edgeX, clientY: midY,
+        }));
+        freshDivs[0]!.dispatchEvent(new PointerEvent('pointermove', {
+          bubbles: true, pointerId: 2, clientX: edgeX + 48, clientY: midY,
+        }));
+        freshDivs[0]!.dispatchEvent(new PointerEvent('pointerup', {
+          bubbles: true, pointerId: 2, clientX: edgeX + 48, clientY: midY,
+        }));
+        render();
+        const after = selectedClip()!.clip.tileComposer!.tiles.map((t) => t.rect);
+        out.edgeDragMoved = after[0]!.w > before[0].w + 0.01
+          && after[3]!.w > before[3].w + 0.01
+          && Math.abs(after[2]!.x - before[2].x) < 1e-9;
+        out.edgeDragWidths = [before[0].w, after[0]!.w];
+        // Undo the drag, redo it: one step each.
+        store.undo(); render();
+        const undone = selectedClip()!.clip.tileComposer!.tiles[0]!.rect.w;
+        store.redo(); render();
+        const redone = selectedClip()!.clip.tileComposer!.tiles[0]!.rect.w;
+        out.undoRedo = Math.abs(undone - before[0].w) < 1e-9
+          && Math.abs(redone - after[0]!.w) < 1e-9;
+      }
+      // Other layouts through the same path (retile keeps content),
+      // then back to 3x3 for the export. Split/merge via core ops.
+      const layoutCounts: Record<string, number> = {};
+      for (const [id, apply] of [
+        ['2-side', () => tilesUi.applyTemplate('tiles-2-side')],
+        ['2x2', () => tilesUi.applyTemplate('tiles-4-grid')],
+        ['3x2', () => tilesUi.applyTemplate('tiles-6-grid')],
+        ['4x4', () => tilesUi.applyTemplate('tiles-16-grid')],
+        ['count25', () => tilesUi.applyCount(25)],
+        ['big-left', () => tilesUi.applyTemplate('tiles-big-left-4')],
+        ['3x3', () => tilesUi.applyTemplate('tiles-9-grid')],
+      ] as const) {
+        apply(); render();
+        layoutCounts[id] = selectedClip()!.clip.tileComposer!.tiles.length;
+      }
+      out.layoutCounts = layoutCounts;
+      const splitMerged = (() => {
+        const tiles = selectedClip()!.clip.tileComposer!.tiles;
+        const split = splitTileCore(tiles, tiles[0]!.id, 'vertical', newId);
+        const merged = mergeTilesCore(split, split[0]!.id, split[1]!.id);
+        return { split: split.length, merged: merged.length };
+      })();
+      out.splitMerged = splitMerged;
+      // Restore the configured 3x3 (layout sweep retiled it) for export.
+      run('استعادة بلاطات 3×3', (st) =>
+        updateClipProps(st, clipId, { tileComposer: composer }));
+      render();
+      // Project save/reopen round-trip of every tile setting.
+      const reopened = validateProject(
+        JSON.parse(JSON.stringify(store.state.project)) as unknown);
+      const reopenedClip = reopened.sequences[0]!.tracks
+        .flatMap((t) => t.clips).find((c) => c.id === clipId)!;
+      out.roundTrip = JSON.stringify(reopenedClip.tileComposer)
+        === JSON.stringify(selectedClip()!.clip.tileComposer);
+      // Preview pixels at the nine tile centres (frame 45, settled).
+      setPlayhead(45);
+      render();
+      const scene = evaluateScene(store.state.project, seq().id, 45);
+      for (const layer of scene.layers) {
+        if (layer.kind === 'media') await pool.prepareForExport(layer);
+      }
+      render({ light: true });
+      await wait(200);
+      render({ light: true });
+      const pixels = compositor.readPixels();
+      const centres: number[][] = [];
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 3; c++) {
+          const x = Math.floor((c + 0.5) / 3 * compositor.width);
+          const y = Math.floor((r + 0.5) / 3 * compositor.height);
+          const idx = (y * compositor.width + x) * 4;
+          centres.push([pixels[idx]!, pixels[idx + 1]!, pixels[idx + 2]!]);
+        }
+      }
+      out.previewCentres = centres;
+      out.backend = compositor.mode;
+      out.gpu = compositor.gpuInfo();
+      // Real export, full range, 1080p sequence.
+      toggleExportPanel(true);
+      ui.exportFormat.value = 'mp4';
+      ui.exportScale.value = '1';
+      ui.exportRange.value = 'full';
+      ui.exportQualityMode.value = 'crf';
+      ui.exportCrf.value = '18';
+      ui.exportAudio.checked = true;
+      updateExportSummary();
+      const exportStart = performance.now();
+      await queueExport();
+      const deadline = Date.now() + 300000;
+      let job: ExportJobInfo | undefined;
+      while (Date.now() < deadline) {
+        job = [...exportJobs.values()].at(-1);
+        if (job && (job.state === 'done' || job.state === 'failed'
+          || job.state === 'canceled')) break;
+        await wait(250);
+      }
+      out.exportMs = Math.round(performance.now() - exportStart);
+      out.jobState = job?.state ?? 'none';
+      out.jobError = job?.error ?? null;
+      out.summary = job?.summary ?? null;
+      out.ok = out.createdTiles === 9 && out.distinctMedia === 9
+        && out.inspectorTilesSection === true && out.overlayTiles === 9
+        && out.clickedTileSelected === true && out.edgeDragMoved === true
+        && out.undoRedo === true && out.roundTrip === true
+        && splitMerged.split === 10 && splitMerged.merged === 9
+        && layoutCounts['count25'] === 25 && layoutCounts['4x4'] === 16
+        && job?.state === 'done';
+      return out;
     },
     async runGolden(assets: MediaAsset[]): Promise<Record<string, unknown>> {
       const red = assets.find((a) => a.name === 'red.png');

@@ -21,7 +21,11 @@
 ومعمارية المحرك في `docs/ENGINE-6.0-ARCHITECTURE.md` وقياساته في
 `docs/BENCHMARK-6.0.md`، وتقرير 5.9 في `RELEASE-5.9-REPORT.md` وتقارير سابقيه في
 `RELEASE-5.8-REPORT.md` و`RELEASE-5.7.1-REPORT.md`،
-وتقرير 5.7 في `RELEASE-5.7-REPORT.md`، ودليل المستخدم في
+وتقرير 5.7 في `RELEASE-5.7-REPORT.md`. فوق 6.2.0 أُضيف مؤلّف
+البلاطات المتقدم (Advanced Tile Composer): بلاطات مستقلة بمحتوى
+وإطار وتحريك لكل بلاطة، قوالب حتى 4×4 وعدد مخصص 1–25 وتقسيم/دمج/
+سحب حدود وقوالب شخصية، معاينة وتصديراً من تقييم مشهد واحد؛ تقريره
+وحدوده في `FEATURE-TILES-REPORT.md`. دليل المستخدم في
 `docs/USER-GUIDE.md`، ومصفوفة حفظ الميزات في
 `docs/FEATURE-PRESERVATION-MATRIX.md`.
 
