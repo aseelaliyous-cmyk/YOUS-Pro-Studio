@@ -1,0 +1,1 @@
+Retry Windows build after transient GitHub raw 503 (Backend.max_conn reached) on 2026-12-28.
