@@ -84,18 +84,18 @@
 
 <main id="workspace">
   <aside id="library-panel" class="panel" role="region" aria-label="المكتبة">
-    <div class="panel-head">
+    <div class="panel-head lib-head62">
+      <div id="library-back59" hidden>
+        <button id="btn-library-back59" type="button" data-icon="chevronRight" title="رجوع إلى قائمة التبويبات" aria-label="رجوع إلى قائمة التبويبات">رجوع</button>
+        <span id="library-section-title59"></span>
+      </div>
       <h2>المكتبة</h2>
       <div id="library-view-toggle" role="group" aria-label="طريقة عرض المكتبة">
         <button id="btn-lib-grid" type="button" data-icon="grid" title="عرض شبكي بمصغرات" aria-pressed="true" aria-label="عرض شبكي">شبكة</button>
         <button id="btn-lib-list" type="button" data-icon="list" title="عرض قائمة بتفاصيل كاملة" aria-pressed="false" aria-label="عرض قائمة">قائمة</button>
       </div>
-      <button id="btn-import-2" type="button" data-icon="plus" title="استيراد وسائط (Ctrl+I)">استيراد</button>
+      <button id="btn-import-2" type="button" data-icon="plus" title="استيراد وسائط (Ctrl+I)" aria-label="استيراد وسائط">استيراد</button>
       <button id="btn-library-collapse56" type="button" data-icon="chevronRight" data-icon-only title="طي المكتبة (تعود من «المزيد»)" aria-label="طي المكتبة"></button>
-    </div>
-    <div id="library-back59" hidden>
-      <button id="btn-library-back59" type="button" data-icon="chevronRight" title="رجوع إلى قائمة التبويبات" aria-label="رجوع إلى قائمة التبويبات">رجوع</button>
-      <span id="library-section-title59"></span>
     </div>
     <nav id="library-tabs" role="tablist" aria-label="أقسام المكتبة">
       <button type="button" class="lib-tab" role="tab" aria-selected="false" data-lib="media">وسائط</button>
@@ -114,12 +114,12 @@
     </div>
     <p class="hint" id="library-hint">اسحب أصلاً إلى التايملاين، أو أفلت ملفات من النظام في أي مكان بالنافذة.</p>
     <div id="library-list"></div>
-    <div class="panel-foot">
-      <label class="check-label" title="نسخة أصغر من الفيديو لمعاينة سلسة، والتصدير من الأصل دائماً">
-        <input id="chk-use-proxy" type="checkbox" checked> استخدام النسخ الخفيفة في المعاينة (بروكسي)
+    <div class="panel-foot lib-foot62">
+      <label class="check-label proxy-label62" title="نسخة أصغر من الفيديو لمعاينة سلسة، والتصدير من الأصل دائماً">
+        <input id="chk-use-proxy" type="checkbox" checked aria-label="استخدام النسخ الخفيفة في المعاينة (بروكسي)"><span class="proxy-short62" aria-hidden="true">البروكسي</span><span class="proxy-full62">استخدام النسخ الخفيفة في المعاينة (بروكسي)</span>
       </label>
       <button id="btn-proxy-info59" type="button" class="info59" aria-label="شرح النسخة الخفيفة" title="نسخة أصغر من الفيديو لمعاينة سلسة، والتصدير من الأصل دائماً">i</button>
-      <button id="btn-clear-proxy" type="button" title="حذف النسخ الخفيفة المخزنة مؤقتاً">مسح النسخ الخفيفة المخزنة</button>
+      <button id="btn-clear-proxy" type="button" data-icon="trash" data-icon-only title="حذف النسخ الخفيفة المخزنة مؤقتاً" aria-label="مسح النسخ الخفيفة المخزنة">مسح النسخ الخفيفة المخزنة</button>
     </div>
   </aside>
 

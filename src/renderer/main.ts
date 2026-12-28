@@ -1676,6 +1676,10 @@ function openLibrarySection59(tab: LibraryTab): void {
   setupLibraryCategory59(tab);
   if (!preferences.layout.panels.library) setPanelVisible('library', true);
   renderLibrary();
+  // 6.2: a newly opened section starts at its first items instead of
+  // inheriting the previous section's scroll offset (media keeps its
+  // own saved scroll position, restored by Library54).
+  if (tab !== 'media') ui.libraryList.scrollTop = 0;
 }
 
 /** Back from a section to the tabs menu (level 1). */
@@ -7703,6 +7707,20 @@ document.querySelectorAll<HTMLButtonElement>('.lib-tab').forEach((b) => {
   });
 });
 on('btn-library-back59', () => closeLibrarySection59());
+// 6.2 compact library: the section hint is one ellipsised line; keep
+// its full sentence available as the tooltip whenever it changes.
+{
+  const hint62 = document.getElementById('library-hint');
+  if (hint62) {
+    const syncHintTitle62 = (): void => {
+      hint62.title = hint62.textContent ?? '';
+    };
+    syncHintTitle62();
+    new MutationObserver(syncHintTitle62).observe(hint62, {
+      childList: true, characterData: true, subtree: true,
+    });
+  }
+}
 document.getElementById('library-panel')?.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape' || !libraryOpen59) return;
   if ((ev.target as HTMLElement).closest('input, textarea, select')) return;
