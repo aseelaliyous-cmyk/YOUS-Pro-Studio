@@ -173,8 +173,12 @@ export function makePointerDraggable59(
     ghost = document.createElement('div');
     ghost.className = 'lib-drag-ghost';
     ghost.textContent = dragGhostLabel(node);
-    ghost.style.left = `${clientX}px`;
-    ghost.style.top = `${clientY}px`;
+    // Position by transform (compositor-only), not left/top layout:
+    // the ghost follows every pointermove during a library drag.
+    ghost.style.left = '0';
+    ghost.style.top = '0';
+    ghost.style.transform =
+      `translate(${clientX}px, ${clientY}px) translate(-50%, -130%)`;
     document.body.append(ghost);
     pointerDropHandler?.(payload, clientX, clientY, 'move');
   };
@@ -194,8 +198,8 @@ export function makePointerDraggable59(
     }
     ev.preventDefault();
     if (ghost) {
-      ghost.style.left = `${ev.clientX}px`;
-      ghost.style.top = `${ev.clientY}px`;
+      ghost.style.transform =
+        `translate(${ev.clientX}px, ${ev.clientY}px) translate(-50%, -130%)`;
     }
     pointerDropHandler?.(payload, ev.clientX, ev.clientY, 'move');
   };

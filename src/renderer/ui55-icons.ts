@@ -132,6 +132,12 @@ export function iconElement55(name: IconName55, size = 16): HTMLSpanElement {
 export function setIconLabel55(
   button: HTMLButtonElement, name: IconName55, label?: string, size = 16,
 ): void {
+  // Smoothness: render() calls this for undo/redo/play on EVERY frame
+  // (playback included); rebuilding the SVG + label DOM each time was
+  // pure waste when nothing changed. Skip identical re-sets.
+  const key = `${name}|${size}|${label ?? ''}`;
+  if (button.dataset.iconLabelKey === key && button.childElementCount > 0) return;
+  button.dataset.iconLabelKey = key;
   button.replaceChildren(iconElement55(name, size));
   if (label) {
     const text = document.createElement('span');

@@ -29,9 +29,13 @@ export function serializeProject(project: Project, appVersion = APP_VERSION): Bu
     projectId: valid.id,
     projectName: valid.name,
   };
+  // Compact JSON: pretty-printing a 5000-clip project more than
+  // doubled the bytes stringified/deflated on every save and
+  // autosave. Readers JSON.parse either form, so older builds open
+  // new files and this build opens old (pretty) files unchanged.
   return createZip([
-    { name: 'meta.json', data: Buffer.from(JSON.stringify(meta, null, 2), 'utf8') },
-    { name: 'project.json', data: Buffer.from(JSON.stringify(valid, null, 2), 'utf8') },
+    { name: 'meta.json', data: Buffer.from(JSON.stringify(meta), 'utf8') },
+    { name: 'project.json', data: Buffer.from(JSON.stringify(valid), 'utf8') },
   ]);
 }
 

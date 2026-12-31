@@ -8,7 +8,8 @@ import {
   defaultClipMask,
   defaultColorGrade, defaultDucking, defaultMasterAudio, defaultTrackAudio,
   defaultTextStyle, findClip, formatTimecode,
-  fpsValue, makeEditorState, makeProject, makeSession, newId, sequenceDurationFrames,
+  cachedSequenceDurationFrames, fpsValue, makeEditorState, makeProject, makeSession, newId,
+  sequenceDurationFrames,
   type AnimatableProp, type BackgroundStyle, type Clip, type ClipKeyframes,
   type ClipMask,
   type EditorState, type KeyframeTrack, type Marker, type MediaAsset, type Project,
@@ -464,10 +465,20 @@ function selectedAsset(): MediaAsset | undefined {
     ? store.state.project.mediaPool.find((a) => a.id === selectedAssetId)
     : undefined;
 }
+// Asset lookup by id, cached per project object identity (every
+// edit clones the project, so the cache can never go stale; during
+// playback/drag-render the same project hits). Was a linear
+// mediaPool scan per visible clip per timeline frame.
+const assetMapCache = new WeakMap<Project, Map<string, MediaAsset>>();
 function assetOfClip(clip: Clip): MediaAsset | undefined {
-  return clip.mediaId
-    ? store.state.project.mediaPool.find((a) => a.id === clip.mediaId)
-    : undefined;
+  if (!clip.mediaId) return undefined;
+  const project = store.state.project;
+  let map = assetMapCache.get(project);
+  if (!map) {
+    map = new Map(project.mediaPool.map((a) => [a.id, a]));
+    assetMapCache.set(project, map);
+  }
+  return map.get(clip.mediaId);
 }
 function setPlayhead(frame: number): void {
   const f = Math.max(0, Math.round(frame));
@@ -627,9 +638,57 @@ function chapterMarkerAtPlayhead(): void {
 // ---------------------------------------------------------------- render
 interface RenderOpts { light?: boolean; skipLibrary?: boolean; skipInspector?: boolean; }
 
+/** textContent assignment only when the value actually changes:
+ *  same-value writes still invalidate style/layout in the frame. */
+function setTextIfChanged(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+let toolButtonsCache: HTMLButtonElement[] | null = null;
 function render(opts: RenderOpts = {}): void {
   const state = store.state;
   const s = seq();
+  if (opts.light) {
+    // Playhead/view-only change (playback, scrub, zoom, scroll):
+    // chrome (undo labels, tabs, tools, toggles) cannot have changed,
+    // so rebuilding it per frame was pure cost — measured in the
+    // smoothness pass. Only the play icon, timecode, zoom readout,
+    // preview and timeline update here; every state-changing path
+    // still goes through the full render below.
+    setIconLabel55(ui.btnPlay, playing ? 'pause' : 'play', playing ? 'إيقاف' : 'تشغيل', 16);
+    // Toggle buttons are flipped through light renders (loop/guides/
+    // safe-area commands), so their pressed state syncs here too.
+    ui.btnSnap.classList.toggle('active', snapEnabled);
+    ui.btnSnap.setAttribute('aria-pressed', String(snapEnabled));
+    ui.btnLoop.classList.toggle('active', loopEnabled);
+    ui.btnLoop.setAttribute('aria-pressed', String(loopEnabled));
+    ui.btnSafeArea.classList.toggle('active', safeAreaEnabled);
+    ui.btnSafeArea.setAttribute('aria-pressed', String(safeAreaEnabled));
+    ui.btnGuides.classList.toggle('active', guidesEnabled);
+    ui.btnGuides.setAttribute('aria-pressed', String(guidesEnabled));
+    // Tool switching also goes through light renders (setTool).
+    toolButtonsCache ??= [...document.querySelectorAll<HTMLButtonElement>('.tool-btn')];
+    for (const b of toolButtonsCache) {
+      const active = b.dataset.tool === tool;
+      if (b.classList.contains('active') !== active) {
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      }
+    }
+    const zoomLabel54 = document.getElementById('ui54-zoom-label');
+    if (zoomLabel54) setTextIfChanged(zoomLabel54, `${zoomPercent54(ppf)}٪`);
+    setTextIfChanged(ui.timecode, formatTimecode(state.session.playheadFrame, s.fps));
+    const dur = cachedSequenceDurationFrames(state.project, s);
+    setTextIfChanged(ui.durationLabel, `/ ${formatTimecode(dur, s.fps)}`);
+    if (document.activeElement !== ui.zoomSlider) {
+      const sliderValue = String(Math.round(ppfToSlider(ppf)));
+      if (ui.zoomSlider.value !== sliderValue) ui.zoomSlider.value = sliderValue;
+    }
+    syncHScroll();
+    renderPreview();
+    drawTimeline();
+    return;
+  }
   if (document.activeElement !== ui.projectName) ui.projectName.value = state.project.name;
   ui.dirtyDot.classList.toggle('dirty', store.dirty);
   ui.dirtyDot.title = store.dirty ? 'تغييرات غير محفوظة' : 'لا تغييرات غير محفوظة';
@@ -676,7 +735,7 @@ function render(opts: RenderOpts = {}): void {
   const parentBtn = document.getElementById('btn-parent-seq');
   if (parentBtn) parentBtn.hidden = sequenceStack51.length === 0;
   ui.timecode.textContent = formatTimecode(state.session.playheadFrame, s.fps);
-  const dur = sequenceDurationFrames(s);
+  const dur = cachedSequenceDurationFrames(state.project, s);
   ui.durationLabel.textContent = `/ ${formatTimecode(dur, s.fps)}`;
   // zoom slider is log-scaled between MIN_PPF..MAX_PPF via clampPpf bounds
   if (document.activeElement !== ui.zoomSlider) {
@@ -685,7 +744,6 @@ function render(opts: RenderOpts = {}): void {
   syncHScroll();
   renderPreview();
   drawTimeline();
-  if (opts.light) return; // playhead-only change (playback/scrub)
   if (!opts.skipLibrary) renderLibrary();
   updateExportSummary();
   const focusInInspector = ui.inspectorBody.contains(document.activeElement);
@@ -1392,7 +1450,7 @@ function sliderToPpf(v: number): number { return clampPpf(Math.exp(LOG_MIN + (v 
 
 function visibleFrames(): number { return ui.canvasWrap.clientWidth / ppf; }
 function maxViewStart(): number {
-  return Math.max(0, sequenceDurationFrames(seq()) + fps() * 10 - visibleFrames());
+  return Math.max(0, cachedSequenceDurationFrames(store.state.project, seq()) + fps() * 10 - visibleFrames());
 }
 function syncHScroll(): void {
   viewStartFrame = Math.min(Math.max(0, viewStartFrame), Math.max(maxViewStart(), viewStartFrame));
@@ -1907,16 +1965,27 @@ function currentScene(): { scene: SceneEvaluation; isSource: boolean } {
   };
 }
 
+let fitPreviewKey = '';
 function fitPreviewCanvas(): void {
   const s = seq();
   const stageW = Math.max(160, ui.previewStage.clientWidth - 8);
   const stageH = Math.max(120, ui.previewStage.clientHeight - 8);
+  const effectiveQuality = previewAdaptive ? adaptivePreview52.scale : previewQuality;
+  // Smoothness: this ran on every preview frame, writing styles and
+  // reading getBoundingClientRect (forced layout) even when nothing
+  // had moved. The geometry only depends on stage size, sequence
+  // size and quality — recompute only when one of those changes.
+  const key = `${stageW}x${stageH}|${s.width}x${s.height}|${effectiveQuality}`;
+  if (key === fitPreviewKey) {
+    drawSafeArea();
+    return;
+  }
+  fitPreviewKey = key;
   const fit = Math.min(stageW / s.width, stageH / s.height);
   const cssW = Math.max(80, Math.floor(s.width * fit));
   const cssH = Math.max(45, Math.floor(s.height * fit));
   ui.programCanvas.style.width = `${cssW}px`;
   ui.programCanvas.style.height = `${cssH}px`;
-  const effectiveQuality = previewAdaptive ? adaptivePreview52.scale : previewQuality;
   const internalW = Math.max(2, Math.round(s.width * effectiveQuality / 2) * 2);
   const internalH = Math.max(2, Math.round(s.height * effectiveQuality / 2) * 2);
   compositor.resize(internalW, internalH);
@@ -1993,6 +2062,7 @@ function drawSafeArea(): void {
 }
 
 function renderPreview(): void {
+  const previewStart = performance.now();
   const { scene, isSource } = currentScene();
   if (lutHoverGrade61 && !isSource) {
     for (const layer of scene.layers) {
@@ -2001,13 +2071,14 @@ function renderPreview(): void {
   }
   const s = seq();
   const gpu53 = compositor.gpuInfo();
-  ui.previewBackend.textContent = compositor.mode === 'webgl2'
+  setTextIfChanged(ui.previewBackend, compositor.mode === 'webgl2'
     ? `WebGL2${gpu53.kind === 'hardware' ? ' · GPU' : gpu53.kind === 'software' ? ' · برمجي' : ''}`
-    : 'Canvas2D (احتياطي CPU)';
-  ui.previewBackend.title = gpu53.renderer ?? 'لا معلومات GPU';
-  ui.previewTitle.textContent = isSource
+    : 'Canvas2D (احتياطي CPU)');
+  const backendTitle = gpu53.renderer ?? 'لا معلومات GPU';
+  if (ui.previewBackend.title !== backendTitle) ui.previewBackend.title = backendTitle;
+  setTextIfChanged(ui.previewTitle, isSource
     ? `مصدر: ${selectedAsset()?.name ?? ''}`
-    : `${s.name} · ${scene.layers.length} طبقة${scene.warnings.length ? ' · تنبيه: أصول غير متصلة' : ''}`;
+    : `${s.name} · ${scene.layers.length} طبقة${scene.warnings.length ? ' · تنبيه: أصول غير متصلة' : ''}`);
   fitPreviewCanvas();
   syncTransformHandles59(isSource ? null : scene);
   tilesUi.syncOverlay(
@@ -2035,7 +2106,14 @@ function renderPreview(): void {
   });
   if (!ui.colorPanel.hidden) colorPanel.refreshScopes();
   drawMsEma = drawMsEma === 0 ? drawMs : drawMsEma * 0.85 + drawMs * 0.15;
-  if (previewAdaptive) adaptivePreview52.observe(drawMs);
+  // Adaptive quality reacts to the WHOLE preview frame (scene
+  // evaluation + pool sync + draw), not draw alone: a heavy scene
+  // evaluation used to stutter at full scale because drawMs looked
+  // fine. Only while playing — a paused/scrubbed still frame keeps
+  // full quality (stopPlayback resets the scale).
+  if (previewAdaptive && playing) {
+    adaptivePreview52.observe(performance.now() - previewStart);
+  }
   const now = performance.now();
   if (now - lastPerfUpdate > 250) {
     lastPerfUpdate = now;
@@ -2045,7 +2123,7 @@ function renderPreview(): void {
   }
   const empty = scene.layers.length === 0;
   ui.previewEmpty.hidden = !empty;
-  if (empty) {
+  if (empty && ui.previewEmpty.childElementCount === 0) {
     ui.previewEmpty.replaceChildren(
       el('div', 'big', 'لا طبقات عند المؤشر'),
       el('div', undefined, 'أضف وسائط إلى التايملاين أو حرّك المؤشر إلى مقطع.'),
@@ -4160,7 +4238,7 @@ function drawTimeline(): void {
   // in/out range shading
   if (session.inFrame !== null || session.outFrame !== null) {
     const from = x(session.inFrame ?? 0);
-    const to = x(session.outFrame ?? sequenceDurationFrames(s));
+    const to = x(session.outFrame ?? cachedSequenceDurationFrames(store.state.project, s));
     ctx.fillStyle = 'rgba(79,140,255,0.13)';
     ctx.fillRect(Math.max(0, from), RULER_H, Math.min(width, to) - Math.max(0, from), height - RULER_H);
   }
@@ -4188,9 +4266,31 @@ function drawTimeline(): void {
 
   // clips
   const selection = new Set(session.selection);
+  // Clip gradients depend only on (colours, row top, row height):
+  // cache them per draw instead of allocating one per visible clip
+  // per frame (hundreds when zoomed out on a large project).
+  const gradientCache = new Map<string, CanvasGradient>();
+  const viewEndFrame = viewStartFrame + width / ppf;
   s.tracks.forEach((track, i) => {
     const top = trackTop(i);
-    for (const clip of track.clips) {
+    // Clips are stored sorted by startFrame (validateProject sorts
+    // and rejects overlaps), so binary-search the first clip that
+    // can be visible and stop at the first past the right edge
+    // instead of scanning every clip on every frame.
+    const sorted = track.clips.length < 2
+      || track.clips[0]!.startFrame <= track.clips[track.clips.length - 1]!.startFrame;
+    let lo = 0;
+    if (sorted) {
+      let hi = track.clips.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (clipEndFrame(track.clips[mid]!) <= viewStartFrame) lo = mid + 1;
+        else hi = mid;
+      }
+    }
+    for (let ci = lo; ci < track.clips.length; ci++) {
+      const clip = track.clips[ci]!;
+      if (sorted && clip.startFrame > viewEndFrame) break;
       const cx = x(clip.startFrame);
       const cw = Math.max(2, clipDurationFrames(clip) * ppf);
       if (cx + cw < 0 || cx > width) continue;
@@ -4201,9 +4301,14 @@ function drawTimeline(): void {
       ctx.globalAlpha = disabled ? 0.35
         : track.hidden ? 0.35 : track.muted ? 0.6 : 1;
       const grad55 = clipGradient55(clip.kind, assetOfClip(clip)?.kind);
-      const fill55 = ctx.createLinearGradient(cx, cy, cx, cy + ch);
-      fill55.addColorStop(0, grad55.top);
-      fill55.addColorStop(1, grad55.bottom);
+      const gradKey = `${grad55.top}|${grad55.bottom}|${cy}|${ch}`;
+      let fill55 = gradientCache.get(gradKey);
+      if (!fill55) {
+        fill55 = ctx.createLinearGradient(0, cy, 0, cy + ch);
+        fill55.addColorStop(0, grad55.top);
+        fill55.addColorStop(1, grad55.bottom);
+        gradientCache.set(gradKey, fill55);
+      }
       ctx.fillStyle = fill55;
       ctx.beginPath();
       ctx.roundRect(cx, cy, cw, ch, 5);
@@ -4577,6 +4682,8 @@ interface DragState {
   /** 5.9 group drag: layer delta applied to every selected clip. */
   trackDelta59?: number;
   origTrackId: string;
+  /** Snap edges, built once per drag (was rebuilt+sorted per move). */
+  edgeIndex?: ReturnType<typeof buildEdgeIndex>;
 }
 let drag: DragState | null = null;
 let scrubbing = false;
@@ -4724,6 +4831,38 @@ ui.canvas.addEventListener('pointermove', (ev) => {
     return;
   }
 
+  scheduleDragMove(x, y);
+});
+
+// Smoothness: pointermove can fire far faster than the display
+// refresh (high-rate mice, synthetic bursts); each drag move clones
+// + validates the document and re-renders, so processing every raw
+// event made dragging lag behind the pointer. Coalesce to one
+// update per animation frame with the latest position; the final
+// position is flushed synchronously on pointerup (endDrag), so the
+// committed result is identical.
+let pendingDragMove: { x: number; y: number } | null = null;
+let dragMoveRaf = 0;
+function scheduleDragMove(x: number, y: number): void {
+  pendingDragMove = { x, y };
+  if (dragMoveRaf) return;
+  dragMoveRaf = requestAnimationFrame(() => {
+    dragMoveRaf = 0;
+    const pending = pendingDragMove;
+    pendingDragMove = null;
+    if (pending && drag) applyDragMove(pending.x, pending.y);
+  });
+}
+function flushDragMove(): void {
+  if (dragMoveRaf) cancelAnimationFrame(dragMoveRaf);
+  dragMoveRaf = 0;
+  const pending = pendingDragMove;
+  pendingDragMove = null;
+  if (pending && drag) applyDragMove(pending.x, pending.y);
+}
+
+function applyDragMove(x: number, y: number): void {
+  if (!drag) return;
   let delta = Math.round((x - drag.startX) / ppf);
   snapIndicatorFrame = null;
   if (snapEnabled && drag.mode !== 'slip') {
@@ -4731,7 +4870,8 @@ ui.canvas.addEventListener('pointermove', (ev) => {
     const anchor = drag.mode === 'move' || drag.mode === 'slide'
       ? drag.origStart
       : drag.edge === 'start' ? drag.origStart : drag.origEnd;
-    const index = buildEdgeIndex(store.state, new Set(drag.ids));
+    drag.edgeIndex ??= buildEdgeIndex(store.state, new Set(drag.ids));
+    const index = drag.edgeIndex;
     const snapped = snapFrame(anchor + delta, index, SNAP_PX / ppf);
     if (snapped.snappedTo !== null) {
       delta = snapped.frame - anchor;
@@ -4783,11 +4923,15 @@ ui.canvas.addEventListener('pointermove', (ev) => {
     // preview from the transaction and tell the user why.
     setStatus(errText(e), true);
   }
-  render({ skipLibrary: true });
-});
+  // Inspector values refresh on commit (endDrag full render);
+  // rebuilding its whole DOM per pointermove was the largest single
+  // drag cost on a small project (~26ms/move measured).
+  render({ skipLibrary: true, skipInspector: true });
+}
 
 function endDrag(commit: boolean): void {
   if (!drag) return;
+  flushDragMove();
   if (commit) store.commitTransaction();
   else store.cancelTransaction();
   drag = null;
@@ -4897,7 +5041,7 @@ ui.hScroll.addEventListener('input', () => {
 
 function zoomFit(): void {
   const width = ui.canvasWrap.clientWidth;
-  const dur = Math.max(sequenceDurationFrames(seq()), fps() * 10);
+  const dur = Math.max(cachedSequenceDurationFrames(store.state.project, seq()), fps() * 10);
   ppf = clampPpf(width / dur);
   viewStartFrame = 0;
   render({ light: true });
@@ -5272,7 +5416,7 @@ window.addEventListener('drop', (ev) => {
 function playbackEnd(): number {
   const session = store.state.session;
   if (session.outFrame !== null) return session.outFrame;
-  const dur = sequenceDurationFrames(seq());
+  const dur = cachedSequenceDurationFrames(store.state.project, seq());
   if (dur > 0) return dur;
   const asset = selectedAsset();
   if (asset?.probe.durationSec) return Math.floor(asset.probe.durationSec * fps());
@@ -5284,6 +5428,11 @@ function stopPlayback(): void {
   sourcePlaying = false;
   cancelAnimationFrame(rafId);
   pool.pauseAll();
+  // Adaptive preview may have stepped down during playback; the
+  // paused still frame is what the user inspects, so restore full
+  // quality immediately instead of leaving it soft until headroom
+  // frames accumulate. Playback re-adapts from full each start.
+  if (previewAdaptive) adaptivePreview52.reset();
   render({ light: true });
 }
 
@@ -5811,6 +5960,15 @@ const JOB_STATE_AR: Record<ExportJobInfo['state'], string> = {
   failed: 'فشل', canceled: 'أُلغي',
 };
 
+let exportJobsRenderTimer = 0;
+function scheduleRenderExportJobs(): void {
+  if (exportJobsRenderTimer) return;
+  exportJobsRenderTimer = window.setTimeout(() => {
+    exportJobsRenderTimer = 0;
+    renderExportJobs();
+  }, 200);
+}
+
 function renderExportJobs(): void {
   ui.exportJobs.replaceChildren();
   if (exportJobs.size === 0) {
@@ -5971,6 +6129,7 @@ async function streamExport(jobId: string): Promise<void> {
     });
     const cancelSource = new CancellationSource52();
     let streamed = 0;
+    let lastYield = performance.now();
     // 5.8: one reused frame buffer for the whole export (no per-frame
     // full-frame copy; the IPC send is awaited before reuse).
     const frameBuffer58 = new Uint8ClampedArray(pending.width * pending.height * 4);
@@ -5997,9 +6156,17 @@ async function streamExport(jobId: string): Promise<void> {
       await yous.exportFrame(jobId, i,
         new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
       streamed += 1;
+      // Keep the UI responsive during export: yield to the event
+      // loop whenever ~12ms of frame work has accumulated, so
+      // clicks/keys/cancel are never stuck behind a long chunk.
+      if (performance.now() - lastYield > 12) {
+        lastYield = performance.now();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
       }
       void streamed;
       await new Promise((resolve) => setTimeout(resolve, 0));
+      lastYield = performance.now();
     }
     const info = await yous.finishExport(jobId);
     exportJobs.set(jobId, info);
@@ -6918,7 +7085,7 @@ function startMotionPathDrag61(
     } catch (e) {
       setStatus(errText(e), true);
     }
-    render({ skipLibrary: true });
+    render({ skipLibrary: true, skipInspector: true }); // values refresh on commit
   };
   const finish = (commit: boolean): void => {
     window.removeEventListener('pointermove', onMove);
@@ -7054,7 +7221,7 @@ function startTransformDrag59(handle: HandleId59, ev: PointerEvent): void {
     } catch (e) {
       setStatus(errText(e), true);
     }
-    render({ skipLibrary: true });
+    render({ skipLibrary: true, skipInspector: true }); // values refresh on commit
   };
   const onUp = (): void => {
     window.removeEventListener('pointermove', onMove);
@@ -7470,6 +7637,7 @@ const commandHandlers: Record<string, () => void> = {
   'project.saveAs': () => void saveProject(true),
   'project.import': () => void importDialog(),
   'project.exportOpen': () => toggleExportPanel(true),
+  'project.exportStart': () => void queueExport(),
   'project.settings': () => openProjectSettings59(projectBulkHost59),
   'edit.undo': () => {
     if (store.undo()) { setStatus('تراجع'); announce('تراجع'); render(); }
@@ -7601,6 +7769,7 @@ const commandHandlers: Record<string, () => void> = {
   'clip.compound': () => features51.makeCompound(),
   'clip.openCompound': () => features51.openCompound(),
   'clip.crossfade': () => features51.crossfadeSelected(),
+  'clip.addText': () => addTextPreset('free'),
   'library.elements': () => { openLibrarySection59('elements'); render(); },
   'library.layouts': () => { openLibrarySection59('layouts'); render(); },
   'library.animations': () => { openLibrarySection59('animations'); render(); },
@@ -7889,7 +8058,16 @@ document.getElementById('library-panel')?.addEventListener('keydown', (ev) => {
   ev.preventDefault();
   closeLibrarySection59();
 });
-ui.librarySearch.addEventListener('input', () => renderLibrary());
+// Search typing coalesces to one library render per frame: fast
+// typing used to rebuild the section synchronously per keystroke.
+let librarySearchRaf = 0;
+ui.librarySearch.addEventListener('input', () => {
+  if (librarySearchRaf) return;
+  librarySearchRaf = requestAnimationFrame(() => {
+    librarySearchRaf = 0;
+    renderLibrary();
+  });
+});
 ui.libraryCategory.addEventListener('change', () => renderLibrary());
 
 
@@ -8046,7 +8224,8 @@ ui.projectName.addEventListener('change', () => window.setTimeout(() => render()
 window.addEventListener('keydown', (ev) => {
   if (settingsPanel.capturing) return; // capture listener owns this press
   const target = ev.target as HTMLElement;
-  const inField = !!target.closest('input, textarea, select, [contenteditable="true"]');
+  const inField = target instanceof Element
+    && !!target.closest('input, textarea, select, [contenteditable="true"]');
   const mod = ev.ctrlKey || ev.metaKey;
 
   if (ev.key === 'Escape') {
@@ -8114,8 +8293,10 @@ if (!yous) {
     renderLibrary();
   });
   yous.onExportUpdate((info) => {
+    const prev = exportJobs.get(info.id);
     exportJobs.set(info.id, info);
-    renderExportJobs();
+    if (!prev || prev.state !== info.state) renderExportJobs();
+    else scheduleRenderExportJobs();
   });
   yous.onExportReady((jobId) => {
     if (pendingExports.has(jobId)) void streamExport(jobId);

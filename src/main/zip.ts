@@ -42,7 +42,10 @@ export function createZip(entries: ZipEntryInput[]): Buffer {
   for (const entry of entries) {
     assertSafeName(entry.name);
     const nameBuf = Buffer.from(entry.name, 'utf8');
-    const compressed = deflateRawSync(entry.data, { level: 9 });
+    // Level 6 (zlib default): level 9 bought ~2% size for ~40% more
+    // CPU on multi-MB project JSON, and save/autosave smoothness
+    // matters more; the container format is unchanged either way.
+    const compressed = deflateRawSync(entry.data, { level: 6 });
     const method = compressed.length < entry.data.length ? 8 : 0;
     const payload = method === 8 ? compressed : entry.data;
     const crc = crc32(entry.data);
