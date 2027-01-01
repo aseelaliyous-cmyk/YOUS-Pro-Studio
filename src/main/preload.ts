@@ -72,6 +72,8 @@ const CHANNELS = {
   transcriptionCancel: 'transcription:cancel',
   engineInfo: 'engine:info',
   engineBench: 'engine:bench',
+  projectOpenRecent: 'project:open-recent',
+  assetRelinkFolder: 'asset:relink-folder',
 } as const;
 
 /**
@@ -89,6 +91,8 @@ const api: YousDesktopApi = Object.freeze({
     return ipcRenderer.invoke(CHANNELS.assetImportDropped, paths);
   },
   relinkAsset: (assetId: string) => ipcRenderer.invoke(CHANNELS.assetRelink, assetId),
+  openRecentProject: (projectId: string) => ipcRenderer.invoke(CHANNELS.projectOpenRecent, projectId),
+  relinkFolder: () => ipcRenderer.invoke(CHANNELS.assetRelinkFolder),
   refreshAsset: (assetId: string) => ipcRenderer.invoke(CHANNELS.assetRefresh, assetId),
   listRecovery: () => ipcRenderer.invoke(CHANNELS.recoveryList),
   writeRecovery: (project: Project) => ipcRenderer.invoke(CHANNELS.recoveryWrite, project),

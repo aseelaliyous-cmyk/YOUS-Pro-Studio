@@ -78,6 +78,8 @@ export const CHANNELS = {
   // 6.0 hybrid engine: device info + benchmark (no paths cross either way).
   engineInfo: 'engine:info',
   engineBench: 'engine:bench',
+  projectOpenRecent: 'project:open-recent', // restore-63 open recent by stored path
+  assetRelinkFolder: 'asset:relink-folder', // restore-63 bulk relink
 } as const;
 
 /** Main -> renderer event channels (not invokable). */
@@ -148,6 +150,8 @@ export interface ExportAudioSegment {
   trackAudio: TrackAudio;
   audioFx?: import('../core/timeAudio51.js').AudioFxSettings;
   reverse?: boolean;
+  /** Restore-63 synthesized SFX id (main generates the WAV). */
+  sfxId?: string;
 }
 
 export interface ExportRequest {
@@ -291,7 +295,7 @@ export interface StabilizeJobResult {
   /** Corrections as fractions of frame width/height. */
   points: {
     frameOffset: number; dx: number; dy: number;
-    confidence: number; sceneCut: boolean;
+    confidence: number; sceneCut: boolean; rotationDeg?: number;
   }[];
   jitterBefore: number; jitterAfter: number;
   analysisWidth: number; analysisHeight: number;
@@ -408,6 +412,8 @@ export interface YousDesktopApi {
   /** Paths are derived inside preload from real File objects via webUtils. */
   importDroppedFiles(files: File[]): Promise<ImportResult>;
   relinkAsset(assetId: string): Promise<MediaAsset | null>;
+  openRecentProject(projectId: string): Promise<OpenProjectResult>;
+  relinkFolder(): Promise<ImportResult>;
   refreshAsset(assetId: string): Promise<MediaAsset | null>;
   listRecovery(): Promise<RecoveryInfo[]>;
   writeRecovery(project: Project): Promise<boolean>;

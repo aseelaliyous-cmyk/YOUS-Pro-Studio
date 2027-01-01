@@ -10,6 +10,9 @@ import {
 } from '../core/captions.js';
 import { setCaptionCues, setCaptionStyle } from '../core/timeline.js';
 import {
+  distributeCaptionLines63, TEXT_ANIM63_CATALOG,
+} from '../core/restore63.js';
+import {
   checkInput, el, numInput, panelButton, selectInput, type PanelHost,
 } from './panelContext.js';
 
@@ -18,6 +21,7 @@ const fmtSec = (ms: number): string => (ms / 1000).toFixed(3);
 export class CaptionsPanel {
   private selectedCueId: string | null = null;
   private shiftSec = 0.5;
+  private pasteText = '';
 
   constructor(private root: HTMLElement, private host: PanelHost) {}
 
@@ -79,6 +83,27 @@ export class CaptionsPanel {
       }),
     );
     head.append(shiftRow);
+    const pasteArea = el('textarea');
+    pasteArea.rows = 4;
+    pasteArea.value = this.pasteText;
+    pasteArea.placeholder = 'الصق أسطر الكابشن هنا — سطر لكل كيو…';
+    pasteArea.setAttribute('aria-label', 'لصق أسطر الكابشن');
+    pasteArea.addEventListener('input', () => { this.pasteText = pasteArea.value; });
+    const pasteRow = el('div', 'panel-actions');
+    pasteRow.append(
+      panelButton('توزيع الأسطر من المؤشر',
+        'كل سطر كيو متتالٍ من موضع المؤشر، مدته بحسب طوله', () => {
+          const made = distributeCaptionLines63(this.pasteText, playheadMs)
+            .map((c) => ({ ...c, id: newId() }));
+          if (!made.length) {
+            this.host.status('لا أسطر لتوزيعها — الصق نصاً أولاً', true);
+            return;
+          }
+          this.applyCues('لصق أسطر كابشن', [...cues, ...made]);
+          this.host.status(`وُزّع ${made.length} سطر كابشن من المؤشر`);
+        }),
+    );
+    head.append(pasteArea, pasteRow);
     head.append(el('div', 'hint',
       'التفريغ الصوتي التلقائي غير مدمج في هذا البناء: لا محرك/نموذج محلي مرخّص ومختبَر متاح هنا، ' +
       'ولا يُرسل الصوت لأي خدمة سحابية. الكابشن اليدوي واستيراد SRT/VTT يعملان بالكامل.'));
@@ -167,6 +192,56 @@ export class CaptionsPanel {
     }
     root.append(list);
 
+    const selectedCue = cues.find((c) => c.id === this.selectedCueId);
+    if (selectedCue) {
+      const lineSection = el('div', 'motion-section');
+      lineSection.append(el('h3', undefined, 'نمط وحركة السطر المحدد'));
+      const st63 = selectedCue.style63 ?? {};
+      const applyLine = (patch: Partial<NonNullable<typeof selectedCue.style63>>) =>
+        this.applyCues('نمط سطر كابشن', cues.map((c) => c.id === selectedCue.id
+          ? { ...c, style63: { ...st63, ...patch } } : c),
+          `cue63:${selectedCue.id}`);
+      const lineGrid = el('div', 'field-grid');
+      const lineColor = (label: string, value: string,
+        onValue: (v: string) => void): HTMLElement => {
+        const wrap = el('div', 'field');
+        const input = el('input');
+        input.type = 'color'; input.value = value;
+        input.addEventListener('input', () => onValue(input.value));
+        input.addEventListener('change', () => this.host.refresh());
+        input.setAttribute('aria-label', label);
+        wrap.append(el('label', undefined, label), input);
+        return wrap;
+      };
+      lineGrid.append(
+        lineColor('لون السطر', st63.color ?? style.color,
+          (v) => applyLine({ color: v })),
+        lineColor('خلفية السطر', st63.backgroundColor ?? style.backgroundColor,
+          (v) => applyLine({ backgroundColor: v })),
+        selectInput('خط السطر', st63.fontFamily ?? style.fontFamily,
+          [['Cairo', 'Cairo'], ['Tajawal', 'Tajawal'], ['Amiri', 'Amiri'],
+            ['Almarai', 'Almarai'], ['Noto Kufi Arabic', 'Noto Kufi'],
+            ['Changa', 'Changa'], ['El Messiri', 'El Messiri'],
+            ['Reem Kufi', 'Reem Kufi'], ['Lalezar', 'Lalezar']],
+          (v) => applyLine({ fontFamily: v })),
+        numInput('مقياس حجم السطر', st63.fontSizeScale ?? 1, '0.1',
+          (v) => applyLine({ fontSizeScale: Math.max(0.5, Math.min(3, v)) })),
+        selectInput('حركة السطر', st63.anim ?? '',
+          [['', 'بدون'], ...TEXT_ANIM63_CATALOG.map(
+            (a): [string, string] => [a.id, a.nameAr])],
+          (v) => applyLine({ anim: (v || undefined) as never })),
+        panelButton('مسح نمط السطر', 'العودة لنمط الكابشن العام', () => {
+          this.applyCues('مسح نمط سطر', cues.map((c) => {
+            if (c.id !== selectedCue.id) return c;
+            const { style63: _drop, ...rest } = c;
+            return rest;
+          }));
+        }),
+      );
+      lineSection.append(lineGrid);
+      root.append(lineSection);
+    }
+
     // Style
     const styleSection = el('div', 'motion-section');
     styleSection.append(el('h3', undefined, 'نمط الحرق في الفيديو'));
@@ -188,7 +263,7 @@ export class CaptionsPanel {
     };
     grid.append(
       selectInput('الخط المضمّن', style.fontFamily,
-        [['Cairo', 'Cairo'], ['Tajawal', 'Tajawal'], ['Amiri', 'Amiri']],
+        [['Cairo', 'Cairo'], ['Tajawal', 'Tajawal'], ['Amiri', 'Amiri'], ['Almarai', 'Almarai'], ['Noto Kufi Arabic', 'Noto Kufi'], ['Changa', 'Changa'], ['El Messiri', 'El Messiri'], ['Reem Kufi', 'Reem Kufi'], ['Lalezar', 'Lalezar']],
         (v) => applyStyle({ fontFamily: v as CaptionStyle['fontFamily'] })),
       numInput('حجم الخط', style.fontSize, '2',
         (v) => applyStyle({ fontSize: v }, 'capstyle:size')),

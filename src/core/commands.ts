@@ -132,6 +132,14 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   { id: 'library.transitions', titleAr: 'مكتبة الانتقالات', titleEn: 'Transitions Library', categoryAr: 'مكتبات', keywords: 'انتقالات transition dissolve wipe', defaultBinding: null },
   { id: 'library.openverse', titleAr: 'صور مجانية Openverse', titleEn: 'Free Images Openverse', categoryAr: 'مكتبات', keywords: 'صور مجانية ترخيص openverse free images', defaultBinding: null },
   { id: 'library.importFont', titleAr: 'استيراد خط محلي', titleEn: 'Import Local Font', categoryAr: 'مكتبات', keywords: 'خط استيراد font import', defaultBinding: null },
+  { id: 'edit.group63', titleAr: 'تجميع المحدد (دون دمج)', titleEn: 'Group Selection', categoryAr: 'تحرير', keywords: 'تجميع مجموعة group', defaultBinding: mod('KeyG') },
+  { id: 'edit.ungroup63', titleAr: 'فك التجميع', titleEn: 'Ungroup', categoryAr: 'تحرير', keywords: 'فك تجميع ungroup', defaultBinding: mod('KeyG', true) },
+  { id: 'clip.trimStartToPlayhead63', titleAr: 'قص بداية المقطع إلى المؤشر', titleEn: 'Trim Start to Playhead', categoryAr: 'مقاطع', keywords: 'قص بداية مؤشر trim start playhead q', defaultBinding: plain('KeyQ') },
+  { id: 'clip.trimEndToPlayhead63', titleAr: 'قص نهاية المقطع إلى المؤشر', titleEn: 'Trim End to Playhead', categoryAr: 'مقاطع', keywords: 'قص نهاية مؤشر trim end playhead w', defaultBinding: plain('KeyW') },
+  { id: 'clip.flipX63', titleAr: 'قلب أفقي', titleEn: 'Flip Horizontal', categoryAr: 'مقاطع', keywords: 'قلب افقي مرآة flip horizontal mirror', defaultBinding: null },
+  { id: 'clip.flipY63', titleAr: 'قلب عمودي', titleEn: 'Flip Vertical', categoryAr: 'مقاطع', keywords: 'قلب عمودي flip vertical', defaultBinding: null },
+  { id: 'asset.delete63', titleAr: 'حذف الأصل المحدد من المكتبة', titleEn: 'Delete Selected Asset', categoryAr: 'مكتبات', keywords: 'حذف اصل مكتبة وسائط delete asset library', defaultBinding: null },
+  { id: 'asset.relinkFolder63', titleAr: 'إعادة ربط جماعية من مجلد', titleEn: 'Bulk Relink from Folder', categoryAr: 'مكتبات', keywords: 'ربط جماعي مفقود مجلد relink bulk folder missing', defaultBinding: null },
   { id: 'app.clearProxyCache', titleAr: 'مسح النسخ الخفيفة المخزنة (بروكسي)', titleEn: 'Clear Proxy Cache', categoryAr: 'تطبيق', keywords: 'مسح كاش بروكسي وكيل cache proxy clear', defaultBinding: null },
 ];
 

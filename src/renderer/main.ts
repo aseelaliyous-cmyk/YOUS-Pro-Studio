@@ -37,6 +37,8 @@ import {
   setClipTransition,
   setDucking, setMasterAudio, setTrackAudio, setTrackFlags, slideClip, slipClip, snapFrame,
   splitClip, trimClip, updateClipProps, zoomAround, type ClipPatch, type TrimMode,
+  groupClips63, ungroupClips63, deleteAsset63, trimClipToPlayhead63, flipClip63,
+  expandGroupSelection63,
 } from '../core/timeline.js';
 import { validateProject } from '../core/validate.js';
 import {
@@ -172,6 +174,10 @@ import {
 } from '../core/fx51.js';
 import { SPEED_CURVE_PRESETS } from '../core/timeAudio51.js';
 import { mutateProject51 } from '../core/timeline.js';
+import {
+  decodeRisk63, TEXT_ANIM63_CATALOG, TRANSITION_LAYER_TYPES63,
+  type Restore63Clip,
+} from '../core/restore63.js';
 import { moveTrack51, planFilmstrip51, selectClipsInPixelRect51 } from '../core/tools51.js';
 
 // ---------------------------------------------------------------- dom helpers
@@ -1838,7 +1844,7 @@ function renderLibrary(): void {
     const fontTitle = el('div', 'insp-sub',
       'خطوط — اسحب خطاً على مقطع نص لتطبيقه، أو على التايملاين لإنشاء نص به');
     ui.libraryList.append(fontTitle);
-    const families = ['Cairo', 'Tajawal', 'Amiri',
+    const families = [...['Cairo', 'Tajawal', 'Amiri', 'Almarai', 'Noto Kufi Arabic', 'Changa', 'El Messiri', 'Reem Kufi', 'Lalezar'],
       ...(store.state.project.userFonts ?? []).map((f) => f.familyName)];
     for (const family of families) {
       if (!matches(`خط ${family} font`)) continue;
@@ -2276,6 +2282,144 @@ function checkField(label: string, value: boolean, onValue: (v: boolean) => bool
  * freeze frame. Every control writes through patchClipFeatures /
  * setClipKeyframes, so all of it is undoable and announced.
  */
+
+/** Restore-63 inspector: flip, filters, exit transition, text anim,
+ *  motion63/photo-show properties, SFX anchor, group state. */
+function restore63Section(clip: Clip): HTMLElement {
+  const section = el('section', 'feature-section');
+  section.setAttribute('aria-label', 'ميزات مستعادة');
+  section.append(el('h3', undefined, 'ميزات مستعادة'));
+  const grid = el('div', 'field-grid');
+  const cur: Restore63Clip = clip.restore63 ?? {};
+  const patch63 = (label: string, next: Restore63Clip): boolean =>
+    run(label, (s) => updateClipProps(s, clip.id, {
+      restore63: Object.keys(next).length ? next : null,
+    }));
+  const set = (label: string, part: Partial<Restore63Clip>): boolean =>
+    patch63(label, { ...cur, ...part });
+  grid.append(
+    checkField('قلب أفقي', Boolean(cur.flipX),
+      (v) => set('قلب أفقي', { flipX: v || undefined })),
+    checkField('قلب عمودي', Boolean(cur.flipY),
+      (v) => set('قلب عمودي', { flipY: v || undefined })),
+    checkField('خلفية مموّهة مالئة للفراغ', Boolean(cur.blurFill),
+      (v) => set('خلفية مموّهة', { blurFill: v || undefined })),
+    selectField('فلتر مستعاد', cur.filter63 ?? '',
+      [['', 'بدون'], ['sepia', 'سيبيا'], ['negative', 'سلبي'],
+        ['recolor', 'إعادة تلوين'], ['blur-fill', 'خلفية مموّهة']],
+      (v) => set('فلتر مستعاد', {
+        filter63: (v || undefined) as Restore63Clip['filter63'],
+        ...(v === 'blur-fill' ? { blurFill: true } : {}),
+      })),
+  );
+  if (cur.filter63 === 'recolor') {
+    grid.append(numField('تدوير اللون (درجة)', cur.hueShiftDeg ?? 120, '5',
+      (v) => set('تدوير اللون', { hueShiftDeg: v })));
+  }
+  if (cur.filter63) {
+    grid.append(numField('قوة الفلتر 0–1', cur.filterAmount ?? 1, '0.05',
+      (v) => set('قوة الفلتر', { filterAmount: Math.max(0, Math.min(1, v)) })));
+  }
+  grid.append(selectField('حركة نص مستعادة', cur.textAnim63 ?? '',
+    [['', 'بدون'], ...TEXT_ANIM63_CATALOG.map(
+      (a): [string, string] => [a.id, `${a.nameAr} · ${a.category}`])],
+    (v) => set('حركة نص مستعادة', {
+      textAnim63: (v || undefined) as Restore63Clip['textAnim63'],
+    })));
+  const out = cur.transitionOut;
+  grid.append(selectField('انتقال الخروج', out?.type ?? '',
+    [['', 'بدون'], ['cross-dissolve', 'تلاشٍ متقاطع'], ['fade-black', 'لأسود'],
+      ['fade-white', 'لأبيض'], ['wipe', 'مسح'], ['slide', 'انزلاق'],
+      ['zoom', 'زوم'], ['blur-dissolve', 'ذوبان ضبابي'], ['flash', 'وميض']],
+    (v) => set('انتقال الخروج', {
+      transitionOut: v ? {
+        type: v, durationFrames: out?.durationFrames ?? Math.round(fps() * 0.6),
+        direction: out?.direction ?? 'left',
+      } : undefined,
+    })));
+  if (out) {
+    grid.append(numField('مدة انتقال الخروج (إطار)', out.durationFrames, '1',
+      (v) => set('مدة انتقال الخروج', {
+        transitionOut: { ...out, durationFrames: Math.max(1, Math.round(v)) },
+      })));
+  }
+  if (cur.transitionLayer) {
+    const tl = cur.transitionLayer;
+    grid.append(
+      selectField('نوع طبقة الانتقال', tl.type,
+        TRANSITION_LAYER_TYPES63.map((t): [string, string] => [t.id, t.nameAr]),
+        (v) => set('طبقة انتقال', { transitionLayer: { ...tl, type: v } })),
+      colorField('لون طبقة الانتقال', tl.color,
+        (v) => set('لون طبقة انتقال', { transitionLayer: { ...tl, color: v } })),
+    );
+  }
+  if (cur.motion63) {
+    const m = cur.motion63;
+    const setM = (label: string, part: Partial<typeof m>): boolean =>
+      set(label, { motion63: { ...m, ...part } });
+    const titleWrap = el('div', 'field wide');
+    const titleInput = el('input');
+    titleInput.value = m.title;
+    titleInput.setAttribute('aria-label', 'عنوان عنصر الموشن');
+    titleInput.addEventListener('change', () => {
+      setM('عنوان موشن', { title: titleInput.value });
+      window.setTimeout(() => render(), 0);
+    });
+    titleWrap.append(el('label', undefined, 'العنوان'), titleInput);
+    grid.append(titleWrap);
+    if (m.kind === 'ticker') {
+      const textWrap = el('div', 'field wide');
+      const area = el('textarea');
+      area.rows = 2; area.value = m.text;
+      area.setAttribute('aria-label', 'نص شريط الأخبار');
+      area.addEventListener('change', () => {
+        setM('نص الشريط', { text: area.value });
+        window.setTimeout(() => render(), 0);
+      });
+      textWrap.append(el('label', undefined, 'نص الشريط'), area);
+      grid.append(textWrap);
+    }
+    grid.append(
+      numField(m.kind === 'ecg' ? 'النبض BPM' : 'القيمة', m.value, '1',
+        (v) => setM('قيمة موشن', { value: v })),
+      numField('السرعة', m.speed, '0.1', (v) => setM('سرعة موشن', { speed: v })),
+      numField('حجم الخط', m.fontSize, '1', (v) => setM('خط موشن', { fontSize: v })),
+      colorField('اللون الأساسي', m.color, (v) => setM('لون موشن', { color: v })),
+      colorField('اللون الثانوي', m.secondaryColor,
+        (v) => setM('لون موشن ثانوي', { secondaryColor: v })),
+      colorField('لون الخلفية', m.backgroundColor,
+        (v) => setM('خلفية موشن', { backgroundColor: v })),
+      numField('شفافية الخلفية', m.backgroundOpacity, '0.05',
+        (v) => setM('شفافية خلفية موشن', { backgroundOpacity: v })),
+    );
+    if (m.kind === 'map-arrow') {
+      grid.append(numField('زاوية السهم', m.angleDeg, '5',
+        (v) => setM('زاوية سهم', { angleDeg: v })));
+    }
+  }
+  if (cur.photoShow) {
+    const show = cur.photoShow;
+    grid.append(
+      numField('سرعة عرض الصور', show.speed, '0.1',
+        (v) => set('سرعة عرض صور', { photoShow: { ...show, speed: v } })),
+      colorField('خلفية عرض الصور', show.backgroundColor,
+        (v) => set('خلفية عرض صور', { photoShow: { ...show, backgroundColor: v } })),
+      el('div', 'insp-sub', `${show.assetIds.length} صورة في العرض`),
+    );
+  }
+  if (clip.kind === 'sfx') {
+    grid.append(el('div', 'insp-sub',
+      cur.sfxAnchorClipId
+        ? 'مرتبط ببداية عنصر/انتقال — يتحرك معه عند نقله من المكتبة'
+        : 'مؤثر صوتي مولّد — يعمل في المعاينة والتصدير'));
+  }
+  if (cur.groupId) {
+    grid.append(el('div', 'insp-sub', 'ضمن مجموعة (Ctrl+Shift+G لفك التجميع)'));
+  }
+  section.append(grid);
+  return section;
+}
+
 function clipFeatureSection(clip: Clip, localFrame: number): HTMLElement {
   const section = el('section', 'feature-section');
   section.setAttribute('aria-label', 'التفعيل والقناع والتلاشي والتجميد');
@@ -3506,7 +3650,7 @@ function renderInspector(): void {
     const kindAr = {
       media: 'مقطع وسائط', sequence: 'تسلسل متداخل', adjustment: 'طبقة تعديل',
       caption: 'كابشن', text: 'نص', shape: 'شكل', background: 'خلفية', motion: 'عنصر موشن', vfx: 'مؤثر بصري', vector: 'شكل متجهي', particles: 'جسيمات/إضاءة',
-      tiles: 'مؤلّف بلاطات',
+      tiles: 'مؤلّف بلاطات', sfx: 'مؤثر صوتي',
     }[clip.kind];
     body.append(
       el('div', 'insp-title', clip.name),
@@ -3751,12 +3895,12 @@ function renderInspector(): void {
       grid.append(textWrap);
       grid.append(
         selectField('الخط', st.fontFamily,
-          [['Cairo', 'Cairo'], ['Tajawal', 'Tajawal'], ['Amiri', 'Amiri'],
+          [...['Cairo', 'Tajawal', 'Amiri', 'Almarai', 'Noto Kufi Arabic', 'Changa', 'El Messiri', 'Reem Kufi', 'Lalezar'].map((f): [string, string] => [f, f]),
             ...(store.state.project.userFonts ?? []).map(
               (f): [string, string] => [f.familyName, `${f.familyName} (مستخدم)`])],
           (v) => patch('خط النص', 'font', { textStyle: { fontFamily: v as TextStyle['fontFamily'] } })),
-        selectField('الوزن', String(st.fontWeight), [['400', 'عادي'], ['700', 'عريض']],
-          (v) => patch('وزن الخط', 'weight', { textStyle: { fontWeight: Number(v) as 400 | 700 } })),
+        selectField('الوزن', String(st.fontWeight), [['400', 'عادي 400'], ['500', 'متوسط 500'], ['700', 'عريض 700'], ['800', 'أعرض 800'], ['900', 'أسود 900']],
+          (v) => patch('وزن الخط', 'weight', { textStyle: { fontWeight: Number(v) as 400 | 500 | 700 | 800 | 900 } })),
         animNum('حجم الخط', 'fontSize', null, animated.textStyle?.fontSize ?? st.fontSize, '1', (v) => ({ textStyle: { fontSize: v } })),
         animColor('لون النص', animated.textStyle?.color ?? st.color, (v) => ({ textStyle: { color: v } })),
         selectField('الاتجاه', st.direction, [['rtl', 'عربي RTL'], ['ltr', 'لاتيني LTR']],
@@ -3866,6 +4010,7 @@ function renderInspector(): void {
       motion: `${anim59.in.preset} / ${anim59.out.preset}`,
     }));
     body.append(clipFeatureSection(clip, localFrame));
+    body.append(restore63Section(clip));
     body.append(features51.inspectorSection(clip));
     const tilesSection = tilesUi.inspectorSection(clip);
     if (tilesSection) body.append(tilesSection);
@@ -4744,7 +4889,12 @@ ui.canvas.addEventListener('pointerdown', (ev) => {
     render();
     return;
   }
-  if (!selection.includes(clip.id)) store.setSession({ selection: [clip.id] });
+  if (!selection.includes(clip.id)) {
+    // Restore-63: clicking a grouped clip selects its whole group.
+    store.setSession({
+      selection: expandGroupSelection63(store.state, [clip.id]),
+    });
+  }
   selectedAssetId = null;
   // Clip body: playhead jumps to the press point and properties show
   // at once; the drag below (move/trim/slip/slide) then owns the
@@ -5492,7 +5642,18 @@ function togglePlay(): void {
         return;
       }
     }
+    const prevFrame63 = store.state.session.playheadFrame;
     store.setSession({ playheadFrame: Math.floor(playheadFloat) });
+    // Restore-63: trigger SFX clips whose start the playhead crosses.
+    for (const track of seq().tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind === 'sfx' && clip.restore63?.sfxId
+          && clip.startFrame > prevFrame63
+          && clip.startFrame <= Math.floor(playheadFloat)) {
+          features52.previewSfx63(clip.restore63.sfxId);
+        }
+      }
+    }
     render({ light: true }); // drawProgram syncs decoders + audio
     rafId = requestAnimationFrame(tick);
   };
@@ -5623,6 +5784,15 @@ function mergeAssets(incoming: MediaAsset[]): void {
   selectedAssetId = incoming[0]!.id;
   store.setSession({ selection: [] });
   render();
+  // Restore-63: warn + auto-proxy for HEVC/4K that preview may not decode.
+  for (const asset of incoming) {
+    if (asset.kind !== 'video' || asset.state !== 'online') continue;
+    const risk = decodeRisk63(asset.probe);
+    if (risk.risky) {
+      setStatus(`«${asset.name}»: ${risk.reasonAr}`);
+      if (risk.autoProxy && yous) void ensureProxy(asset.id);
+    }
+  }
 }
 
 async function importFiles(files: File[]): Promise<void> {
@@ -5665,6 +5835,33 @@ async function relink(assetId: string): Promise<void> {
     render();
   } catch (e) {
     setStatus(`فشلت إعادة الربط: ${errText(e)}`, true);
+  }
+}
+
+async function relinkFolder63(): Promise<void> {
+  if (!yous) { setStatus('إعادة الربط الجماعية تحتاج تطبيق Electron', true); return; }
+  try {
+    const result = await yous.relinkFolder();
+    if (result.canceled) return;
+    if (result.assets.length) {
+      run(`إعادة ربط جماعية (${result.assets.length})`, (s) => ({
+        ...s,
+        project: validateProject({
+          ...clone(s.project),
+          mediaPool: s.project.mediaPool.map((a) =>
+            result.assets.find((x) => x.id === a.id) ?? a),
+        }),
+      }));
+      pool.clear();
+    }
+    setStatus(result.assets.length
+      ? `أُعيد ربط ${result.assets.length} وسيطاً بالبصمة`
+        + (result.errors.length ? ` · ${result.errors.join(' · ')}` : '')
+      : (result.errors.join(' · ') || 'لا وسائط مفقودة لإعادة ربطها'),
+    result.assets.length === 0 && result.errors.length > 0);
+    render();
+  } catch (e) {
+    setStatus(`فشلت إعادة الربط الجماعية: ${errText(e)}`, true);
   }
 }
 
@@ -7776,6 +7973,49 @@ const commandHandlers: Record<string, () => void> = {
   'library.transitions': () => { openLibrarySection59('transitions51'); render(); },
   'library.openverse': () => features51.openOpenverseModal(),
   'library.importFont': () => void features51.importFont(),
+  'edit.group63': () => {
+    const ids = store.state.session.selection;
+    if (ids.length < 2) { setStatus('حدّد عنصرين على الأقل للتجميع', true); return; }
+    run('تجميع المحدد', (s) => groupClips63(s, ids));
+  },
+  'edit.ungroup63': () => run('فك التجميع',
+    (s) => ungroupClips63(s, s.session.selection)),
+  'clip.trimStartToPlayhead63': () => {
+    const id = store.state.session.selection[0];
+    if (!id) { setStatus('حدّد مقطعاً أولاً', true); return; }
+    run('قص البداية إلى المؤشر',
+      (s) => trimClipToPlayhead63(s, id, 'start', s.session.playheadFrame));
+  },
+  'clip.trimEndToPlayhead63': () => {
+    const id = store.state.session.selection[0];
+    if (!id) { setStatus('حدّد مقطعاً أولاً', true); return; }
+    run('قص النهاية إلى المؤشر',
+      (s) => trimClipToPlayhead63(s, id, 'end', s.session.playheadFrame));
+  },
+  'clip.flipX63': () => {
+    const id = store.state.session.selection[0];
+    if (id) run('قلب أفقي', (s) => flipClip63(s, id, 'x'));
+  },
+  'clip.flipY63': () => {
+    const id = store.state.session.selection[0];
+    if (id) run('قلب عمودي', (s) => flipClip63(s, id, 'y'));
+  },
+  'asset.delete63': () => {
+    if (!selectedAssetId) { setStatus('حدّد أصلاً في المكتبة أولاً', true); return; }
+    const assetId = selectedAssetId;
+    if (!run('حذف أصل من المكتبة', (s) => deleteAsset63(s, assetId, false))) {
+      if (window.confirm('الأصل مستخدم في مقاطع. حذف الأصل مع مقاطعه؟')) {
+        if (run('حذف أصل ومقاطعه', (s) => deleteAsset63(s, assetId, true))) {
+          selectedAssetId = null;
+          setStatus('حُذف الأصل ومقاطعه من المكتبة والتايملاين');
+        }
+      }
+    } else {
+      selectedAssetId = null;
+      setStatus('حُذف الأصل من مكتبة الوسائط');
+    }
+  },
+  'asset.relinkFolder63': () => void relinkFolder63(),
   'app.clearProxyCache': () => void clearProxyCache(),
 };
 
@@ -7918,6 +8158,11 @@ const libraryHost: Library54Host = {
     runAndSelect59(`إضافة «${asset.name}»`, (s) => addAssetToTimeline(s, asset.id));
   },
   relinkAsset: (assetId) => { void relink(assetId); },
+  deleteAsset63: (assetId) => {
+    selectedAssetId = assetId;
+    executeCommand('asset.delete63');
+  },
+  relinkFolder63: () => executeCommand('asset.relinkFolder63'),
   ensureProxy: (assetId) => { void ensureProxy(assetId); },
   cancelProxy: (assetId) => {
     void yous?.cancelProxy(assetId).catch((e) => setStatus(errText(e), true));
@@ -7995,10 +8240,21 @@ const startHost: StartScreenHost = {
       startScreen54?.hide();
       return;
     }
-    // No open-by-path IPC exists in 5.3: the real file dialog opens so the
-    // user picks the project file (its name is shown on the card).
-    setStatus(`اختر ملف «${entry.fileName}» من حوار الفتح`);
-    void openProject();
+    // Restore-63: open directly by the path main recorded for this project.
+    void (async () => {
+      if (yous) {
+        try {
+          const result = await yous.openRecentProject(entry.projectId);
+          if (!result.canceled && result.project) {
+            currentProjectFileName = result.fileName ?? entry.fileName;
+            loadProject(result.project, `فُتح ${result.fileName ?? entry.fileName}`);
+            return;
+          }
+        } catch { /* fall through to dialog */ }
+      }
+      setStatus(`اختر ملف «${entry.fileName}» من حوار الفتح`);
+      void openProject();
+    })();
   },
   removeRecentEntry: (projectId) => startScreen54?.removeRecent(projectId, localStorage),
   clearRecents: () => startScreen54?.clearRecents(localStorage),
@@ -9543,6 +9799,109 @@ if (new URLSearchParams(window.location.search).has('smoke')) {
      *  tile controls, Canvas2D vs WebGL2 (SwiftShader here) tile diff,
      *  16/25-tile frame times with tile cache off/on, circular handles,
      *  and real 2K/4K + multi-tile-audio exports probed by main. */
+
+    /** Restore-63 verification (smoke only, YOUS_RESTORE63_DIR): apply one
+     *  item of every restored category through the real library-drop path,
+     *  check scene/audio evaluation, then export a real MP4 with SFX. */
+    async stage63(): Promise<Record<string, unknown>> {
+      const out: Record<string, unknown> = {};
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      document.querySelectorAll('.modal51-backdrop').forEach((n) => n.remove());
+      document.querySelectorAll('[class*="tour"], [class*="onboarding"], .chapters-overlay')
+        .forEach((n) => { if (n instanceof HTMLElement) n.remove(); });
+      const project = makeProject('restore63');
+      const sequence = project.sequences[0]!;
+      sequence.width = 640; sequence.height = 360;
+      sequence.fps = { num: 30, den: 1 };
+      const imgAssets: MediaAsset[] = [0, 1, 2, 3].map((i) => ({
+        id: newId(), name: `photo-${i}.png`, kind: 'image', state: 'online',
+        size: 1000, mtimeMs: 1700000000000, contentHash: 'b'.repeat(64),
+        probe: { width: 640, height: 360 },
+      }));
+      project.mediaPool.push(...imgAssets);
+      store.load({ project, session: makeSession(project) });
+      selectedAssetId = null;
+      let state = addElementClip(store.state, {
+        kind: 'background', name: 'خلفية', sourceIn: 0, sourceOut: 90,
+        background: { type: 'gradient', color1: '#0f172a', color2: '#2563eb', angle: 135 },
+      }).state;
+      const text = addElementClip(state, {
+        kind: 'text', name: 'عنوان', text: 'استعادة الميزات',
+        sourceIn: 0, sourceOut: 90,
+        textStyle: { ...defaultTextStyle(), fontFamily: 'Almarai', fontWeight: 800, fontSize: 54 },
+      });
+      state = text.state;
+      store.load(state);
+      render();
+      await wait(150);
+      const apply = (id: string, frame: number, target?: string): boolean => {
+        const item = features52.browserItemById59(id);
+        if (!item) return false;
+        const ok = features52.applyBrowserItemAtDrop59(item, frame, undefined, target);
+        render();
+        return ok;
+      };
+      const clips = () => seq().tracks.flatMap((t) => t.clips);
+      out.sfx = apply('sfx63:whoosh', 5, text.clipId);
+      out.motionTicker = apply('motion63:ticker', 0);
+      out.motionGauge = apply('motion63:gauge', 0);
+      out.photo = apply('photo63:carousel', 0);
+      out.textAnim = apply('anim63:word-colors', 0, text.clipId);
+      out.vfx = apply('vfx63:sparks', 0);
+      out.geo = apply('geo63:star5', 0);
+      out.social = apply('social63:camera', 0);
+      out.filter = apply('filter63:sepia', 0, text.clipId);
+      out.transitionOut = apply('trout63:cross-dissolve', 0, text.clipId);
+      out.transitionLayer = apply('trlayer63:flash', 40);
+      await wait(200);
+      render();
+      const all = clips();
+      out.clipCount = all.length;
+      out.clipSpans = all.map((c) => [c.kind, c.startFrame, c.sourceOut - c.sourceIn]);
+      out.kinds = [...new Set(all.map((c) => c.kind))];
+      out.sfxClip = all.some((c) => c.kind === 'sfx' && c.restore63?.sfxId === 'whoosh');
+      out.motionClips = all.filter((c) => c.restore63?.motion63).length;
+      out.photoClip = all.some((c) => c.restore63?.photoShow?.style === 'carousel');
+      out.textAnimClip = all.some((c) => c.restore63?.textAnim63 === 'word-colors');
+      out.transitionOutClip = all.some((c) => c.restore63?.transitionOut);
+      out.transitionLayerClip = all.some((c) => c.restore63?.transitionLayer);
+      const scene = evaluateScene(store.state.project, seq().id, 45);
+      out.sceneLayers = scene.layers.length;
+      out.sceneKinds = [...new Set(scene.layers.map((l) => l.kind))];
+      const segments = collectAudioSegments(store.state.project, seq().id, 0, 90);
+      out.audioSegments = segments.length;
+      out.sfxSegment = segments.some((sg) => sg.sfxId === 'whoosh');
+      // Undo/redo round-trip on the last apply.
+      executeCommand('edit.undo');
+      const afterUndo = clips().length;
+      executeCommand('edit.redo');
+      out.undoRedo = afterUndo === all.length - 1 && clips().length === all.length;
+      // Real export (destination fixed by GOLDEN_DIR in main smoke).
+      ui.exportFormat.value = 'mp4';
+      ui.exportAudio.checked = true;
+      exportWarningsConfirmed = true;
+      await queueExport();
+      let jobState = 'none';
+      for (let i = 0; i < 120; i++) {
+        await wait(1000);
+        const jobs = yous ? await yous.listExports() : [];
+        const job = jobs[jobs.length - 1];
+        jobState = job?.state ?? 'none';
+        if (jobState === 'done' || jobState === 'failed' || jobState === 'canceled') {
+          out.exportSummary = job?.summary ?? null;
+          out.exportError = job?.error ?? null;
+          break;
+        }
+      }
+      out.exportState = jobState;
+      setPlayhead(120);
+      render();
+      await wait(300);
+      out.ok = Boolean(out.sfx && out.motionTicker && out.photo && out.textAnim
+        && out.vfx && out.geo && out.social && out.sfxClip && out.sfxSegment
+        && out.transitionLayerClip && jobState === 'done');
+      return out;
+    },
     async stagePriorities(assets: MediaAsset[]): Promise<Record<string, unknown>> {
       const out: Record<string, unknown> = {};
       const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

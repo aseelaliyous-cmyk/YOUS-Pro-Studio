@@ -372,6 +372,8 @@ export interface Library54Host {
   selectAsset(id: string | null): void;
   addAssetToTimeline(assetId: string): void;
   relinkAsset(assetId: string): void;
+  deleteAsset63?(assetId: string): void;
+  relinkFolder63?(): void;
   ensureProxy(assetId: string): void;
   cancelProxy(assetId: string): void;
   /** Cached thumbnail data URL, if already fetched. */
@@ -697,6 +699,14 @@ export class Library54 {
         });
       });
       bar.append(missingBtn);
+      if (this.host.relinkFolder63) {
+        const bulkBtn = makeEl('button', 'lib55-missing-btn',
+          'إعادة ربط جماعية من مجلد');
+        bulkBtn.type = 'button';
+        bulkBtn.title = 'اختيار مجلد وإعادة ربط كل المفقود بالبصمة';
+        bulkBtn.addEventListener('click', () => this.host.relinkFolder63?.());
+        bar.append(bulkBtn);
+      }
     }
     if (this.toolbarEl?.parentElement === this.container) {
       this.toolbarEl.replaceWith(bar);
@@ -741,6 +751,16 @@ export class Library54 {
     addBtn.disabled = asset.state === 'unsupported';
     addBtn.addEventListener('click', () => this.host.addAssetToTimeline(asset.id));
     actions.append(addBtn);
+    if (this.host.deleteAsset63) {
+      const delBtn = makeEl('button', 'lib55-delete63', 'حذف من المكتبة');
+      delBtn.type = 'button';
+      delBtn.title = 'حذف الأصل من مكتبة الوسائط (يُسأل إن كان مستخدماً)';
+      delBtn.addEventListener('click', () => {
+        this.closeDetails();
+        this.host.deleteAsset63?.(asset.id);
+      });
+      actions.append(delBtn);
+    }
     box.append(actions);
     this.detailsEl = box;
     this.container.append(box);
@@ -986,6 +1006,14 @@ export class Library54 {
       relinkBtn.setAttribute('aria-label', `إعادة ربط ${asset.name}`);
       relinkBtn.addEventListener('click', () => this.host.relinkAsset(asset.id));
       actions.append(relinkBtn);
+    }
+    if (this.host.deleteAsset63) {
+      const delBtn = makeEl('button', 'lib55-delete63', 'حذف');
+      delBtn.type = 'button';
+      delBtn.title = 'حذف الأصل من مكتبة الوسائط';
+      delBtn.setAttribute('aria-label', `حذف ${asset.name} من المكتبة`);
+      delBtn.addEventListener('click', () => this.host.deleteAsset63?.(asset.id));
+      actions.append(delBtn);
     }
     const proxy = this.host.proxyAction(asset.id);
     if (proxy) {

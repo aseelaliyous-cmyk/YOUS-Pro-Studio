@@ -26,6 +26,7 @@ import {
 import { validateBlurBrushMask52, validateVectorShape52 } from './gaps52.js';
 import { normalizeMotionBlur61, validateMotionBlur61 } from './motion61.js';
 import { validateTileComposer } from './tiles.js';
+import { normalizeRestore63, validateRestore63 } from './restore63.js';
 
 export class ValidationError extends Error {
   readonly code = 'VALIDATION';
@@ -148,12 +149,12 @@ function validateTextStyle(v: unknown, path: string): TextStyle {
     'lineHeight', 'boxWidth', 'boxHeight', 'strokeColor', 'strokeWidth', 'shadowColor',
     'shadowBlur', 'shadowOffsetX', 'shadowOffsetY', 'backgroundColor', 'backgroundOpacity',
     'padding', 'cornerRadius', 'filters', 'letterSpacingEm']);
-  const weight = int(o.fontWeight, `${path}.fontWeight`, 400, 700);
-  if (weight !== 400 && weight !== 700) fail(`${path}.fontWeight`, 'expected 400 or 700');
+  const weight = int(o.fontWeight, `${path}.fontWeight`, 400, 900);
+  if (![400, 500, 700, 800, 900].includes(weight)) fail(`${path}.fontWeight`, 'expected 400/500/700/800/900');
   return {
     fontFamily: validateFontFamily(o.fontFamily, `${path}.fontFamily`),
     fontSize: num(o.fontSize, `${path}.fontSize`, 8, 800),
-    fontWeight: weight as 400 | 700,
+    fontWeight: weight as 400 | 500 | 700 | 800 | 900,
     color: color(o.color, `${path}.color`),
     direction: oneOf(o.direction, `${path}.direction`, ['rtl', 'ltr'] as const),
     align: oneOf(o.align, `${path}.align`, ['start', 'center', 'end'] as const),
@@ -535,13 +536,14 @@ function validateTrackingLink(v: unknown, path: string): TrackingLink {
 }
 
 function validateStabilizationSettings(v: unknown, path: string): StabilizationSettings {
-  const o = obj(v, path, ['analysisId', 'enabled', 'strength', 'smoothing', 'cropZoom']);
+  const o = obj(v, path, ['analysisId', 'enabled', 'strength', 'smoothing', 'cropZoom', 'correctRotation']);
   return {
     analysisId: uuid(o.analysisId, `${path}.analysisId`),
     enabled: bool(o.enabled, `${path}.enabled`),
     strength: num(o.strength, `${path}.strength`, 0, 1),
     smoothing: int(o.smoothing, `${path}.smoothing`, 1, 601),
     cropZoom: num(o.cropZoom, `${path}.cropZoom`, 1, 3),
+    ...(o.correctRotation !== undefined ? { correctRotation: bool(o.correctRotation, `${path}.correctRotation`) } : {}),
   };
 }
 
@@ -610,13 +612,14 @@ function validateStabilizationAnalyses(v: unknown, path: string): StabilizationA
     const o = obj(item, p, ['id', 'sourceClipId', 'points', 'jitterBefore', 'jitterAfter', 'createdAt']);
     const points = arr(o.points, `${p}.points`, MAX_ANALYSIS_POINTS).map((pt, j) => {
       const pp = `${p}.points[${j}]`;
-      const po = obj(pt, pp, ['frame', 'dx', 'dy', 'confidence', 'sceneCut']);
+      const po = obj(pt, pp, ['frame', 'dx', 'dy', 'confidence', 'sceneCut', 'rotationDeg']);
       return {
         frame: int(po.frame, `${pp}.frame`, 0, 100_000_000),
         dx: num(po.dx, `${pp}.dx`, -100000, 100000),
         dy: num(po.dy, `${pp}.dy`, -100000, 100000),
         confidence: num(po.confidence, `${pp}.confidence`, 0, 1),
         sceneCut: bool(po.sceneCut, `${pp}.sceneCut`),
+        ...(po.rotationDeg !== undefined ? { rotationDeg: num(po.rotationDeg, `${pp}.rotationDeg`, -180, 180) } : {}),
       };
     });
     for (let j = 1; j < points.length; j++) {
@@ -652,12 +655,14 @@ function validateSequenceCaptions(v: unknown, path: string): SequenceCaptions {
   const o = obj(v, path, ['cues', 'style']);
   const rawCues = arr(o.cues, `${path}.cues`, CAPTION_LIMITS.maxCues);
   const cues = rawCues.map((cue, i) => {
-    const co = obj(cue, `${path}.cues[${i}]`, ['id', 'startMs', 'endMs', 'text']);
+    const co = obj(cue, `${path}.cues[${i}]`, ['id', 'startMs', 'endMs', 'text', 'style63']);
     return {
       id: str(co.id, `${path}.cues[${i}].id`, CAPTION_LIMITS.maxIdLength),
       startMs: int(co.startMs, `${path}.cues[${i}].startMs`, 0, CAPTION_LIMITS.maxTimeMs),
       endMs: int(co.endMs, `${path}.cues[${i}].endMs`, 1, CAPTION_LIMITS.maxTimeMs),
       text: str(co.text, `${path}.cues[${i}].text`, CAPTION_LIMITS.maxTextLength),
+      ...(co.style63 !== undefined && typeof co.style63 === 'object' && co.style63 !== null
+        ? { style63: co.style63 as never } : {}),
     };
   });
   const report = validateCues(cues, { overlap: 'allow' });
@@ -686,8 +691,8 @@ function validateClipMask(v: unknown, path: string): ClipMask {
 }
 
 function validateClip(v: unknown, path: string, trackId: string): Clip {
-  const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle', 'motionBlur', 'tileComposer']);
-  const kind = oneOf(o.kind, `${path}.kind`, ['media', 'sequence', 'adjustment', 'caption', 'text', 'shape', 'background', 'motion', 'vfx', 'vector', 'particles', 'tiles'] as const);
+  const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle', 'motionBlur', 'tileComposer', 'restore63']);
+  const kind = oneOf(o.kind, `${path}.kind`, ['media', 'sequence', 'adjustment', 'caption', 'text', 'shape', 'background', 'motion', 'vfx', 'vector', 'particles', 'tiles', 'sfx'] as const);
   const clipTrackId = uuid(o.trackId, `${path}.trackId`);
   if (clipTrackId !== trackId) fail(`${path}.trackId`, 'does not match containing track');
   const mediaId = opt(o.mediaId, () => uuid(o.mediaId, `${path}.mediaId`));
@@ -844,6 +849,13 @@ function validateClip(v: unknown, path: string, trackId: string): Clip {
   if (o.cinematic52 !== undefined) {
     clip.cinematic52 = validateCinematic52(o.cinematic52, `${path}.cinematic52`);
   }
+  if (o.restore63 !== undefined) {
+    const errs = validateRestore63(o.restore63);
+    if (errs.length) fail(`${path}.restore63`, errs[0]!);
+    const normalized = normalizeRestore63(o.restore63);
+    if (normalized) clip.restore63 = normalized;
+  }
+  if (kind === 'sfx' && !clip.restore63?.sfxId) fail(path, 'sfx clip requires restore63.sfxId');
   if (o.tileComposer !== undefined) {
     try {
       clip.tileComposer = validateTileComposer(o.tileComposer, `${path}.tileComposer`);

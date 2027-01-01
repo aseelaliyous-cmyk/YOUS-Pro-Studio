@@ -11,6 +11,8 @@ import { motionRaster, proceduralBackgroundRaster, vfxRaster } from './generated
 import { background52Raster, particles52Raster, vector52Raster } from './generated52.js';
 import { ByteLruCache52 } from '../core/engine52.js';
 import { textFilterDrawPlan } from '../core/fx51.js';
+import { motion63Raster, transitionLayer63Raster, vfx63Raster } from './generated63.js';
+import { WORD_COLORS63 } from '../core/restore63.js';
 
 const assetUrl = (rel: string): string => new URL(`../assets/${rel}`, import.meta.url).href;
 
@@ -27,12 +29,62 @@ const FONT_FILES: { family: string; weight: number; file: string }[] = [
   { family: 'Amiri', weight: 400, file: 'fonts/amiri-latin-400-normal.woff2' },
   { family: 'Amiri', weight: 700, file: 'fonts/amiri-arabic-700-normal.woff2' },
   { family: 'Amiri', weight: 700, file: 'fonts/amiri-latin-700-normal.woff2' },
+  { family: 'Cairo', weight: 500, file: 'fonts/cairo-arabic-var.woff2' },
+  { family: 'Cairo', weight: 500, file: 'fonts/cairo-latin-var.woff2' },
+  { family: 'Cairo', weight: 800, file: 'fonts/cairo-arabic-var.woff2' },
+  { family: 'Cairo', weight: 800, file: 'fonts/cairo-latin-var.woff2' },
+  { family: 'Cairo', weight: 900, file: 'fonts/cairo-arabic-var.woff2' },
+  { family: 'Cairo', weight: 900, file: 'fonts/cairo-latin-var.woff2' },
+  { family: 'Tajawal', weight: 500, file: 'fonts/tajawal-arabic-500-normal.woff2' },
+  { family: 'Tajawal', weight: 500, file: 'fonts/tajawal-latin-500-normal.woff2' },
+  { family: 'Tajawal', weight: 800, file: 'fonts/tajawal-arabic-800-normal.woff2' },
+  { family: 'Tajawal', weight: 800, file: 'fonts/tajawal-latin-800-normal.woff2' },
+  { family: 'Tajawal', weight: 900, file: 'fonts/tajawal-arabic-900-normal.woff2' },
+  { family: 'Tajawal', weight: 900, file: 'fonts/tajawal-latin-900-normal.woff2' },
+  { family: 'Almarai', weight: 400, file: 'fonts/almarai-arabic-400-normal.woff2' },
+  { family: 'Almarai', weight: 400, file: 'fonts/almarai-latin-400-normal.woff2' },
+  { family: 'Almarai', weight: 700, file: 'fonts/almarai-arabic-700-normal.woff2' },
+  { family: 'Almarai', weight: 700, file: 'fonts/almarai-latin-700-normal.woff2' },
+  { family: 'Almarai', weight: 800, file: 'fonts/almarai-arabic-800-normal.woff2' },
+  { family: 'Almarai', weight: 800, file: 'fonts/almarai-latin-800-normal.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 400, file: 'fonts/noto-kufi-arabic-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 400, file: 'fonts/noto-kufi-latin-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 500, file: 'fonts/noto-kufi-arabic-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 500, file: 'fonts/noto-kufi-latin-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 700, file: 'fonts/noto-kufi-arabic-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 700, file: 'fonts/noto-kufi-latin-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 800, file: 'fonts/noto-kufi-arabic-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 800, file: 'fonts/noto-kufi-latin-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 900, file: 'fonts/noto-kufi-arabic-var.woff2' },
+  { family: 'Noto Kufi Arabic', weight: 900, file: 'fonts/noto-kufi-latin-var.woff2' },
+  { family: 'Changa', weight: 400, file: 'fonts/changa-arabic-var.woff2' },
+  { family: 'Changa', weight: 400, file: 'fonts/changa-latin-var.woff2' },
+  { family: 'Changa', weight: 500, file: 'fonts/changa-arabic-var.woff2' },
+  { family: 'Changa', weight: 500, file: 'fonts/changa-latin-var.woff2' },
+  { family: 'Changa', weight: 700, file: 'fonts/changa-arabic-var.woff2' },
+  { family: 'Changa', weight: 700, file: 'fonts/changa-latin-var.woff2' },
+  { family: 'Changa', weight: 800, file: 'fonts/changa-arabic-var.woff2' },
+  { family: 'Changa', weight: 800, file: 'fonts/changa-latin-var.woff2' },
+  { family: 'El Messiri', weight: 400, file: 'fonts/el-messiri-arabic-var.woff2' },
+  { family: 'El Messiri', weight: 400, file: 'fonts/el-messiri-latin-var.woff2' },
+  { family: 'El Messiri', weight: 500, file: 'fonts/el-messiri-arabic-var.woff2' },
+  { family: 'El Messiri', weight: 500, file: 'fonts/el-messiri-latin-var.woff2' },
+  { family: 'El Messiri', weight: 700, file: 'fonts/el-messiri-arabic-var.woff2' },
+  { family: 'El Messiri', weight: 700, file: 'fonts/el-messiri-latin-var.woff2' },
+  { family: 'Reem Kufi', weight: 400, file: 'fonts/reem-kufi-arabic-var.woff2' },
+  { family: 'Reem Kufi', weight: 400, file: 'fonts/reem-kufi-latin-var.woff2' },
+  { family: 'Reem Kufi', weight: 500, file: 'fonts/reem-kufi-arabic-var.woff2' },
+  { family: 'Reem Kufi', weight: 500, file: 'fonts/reem-kufi-latin-var.woff2' },
+  { family: 'Reem Kufi', weight: 700, file: 'fonts/reem-kufi-arabic-var.woff2' },
+  { family: 'Reem Kufi', weight: 700, file: 'fonts/reem-kufi-latin-var.woff2' },
+  { family: 'Lalezar', weight: 400, file: 'fonts/lalezar-arabic-400-normal.woff2' },
+  { family: 'Lalezar', weight: 400, file: 'fonts/lalezar-latin-400-normal.woff2' },
 ];
 
 let fontsPromise: Promise<boolean> | null = null;
 export let fontsLoaded = false;
 
-/** Load embedded OFL fonts (Cairo/Tajawal/Amiri) via FontFace + app://. */
+/** Load embedded OFL fonts via FontFace + app:// (licenses in assets/fonts). */
 export function ensureFonts(): Promise<boolean> {
   if (!fontsPromise) {
     fontsPromise = (async () => {
@@ -94,7 +146,7 @@ function hexToRgba(hex: string, alpha: number): string {
 export function textRaster(layer: Extract<SceneLayer, { kind: 'text' }>, scale: number): HTMLCanvasElement {
   const st = layer.textStyle;
   const revealKey = layer.reveal ? `${layer.reveal.mode}:${layer.reveal.progress.toFixed(3)}` : '';
-  const key = `text:${scale.toFixed(3)}:${fontsLoaded}:${JSON.stringify(st)}:${revealKey}:${layer.charReveal ?? ''}:${layer.letterSpacingEm ?? 0}:${layer.glowStrength ?? 0}:${layer.text}`;
+  const key = `text:${scale.toFixed(3)}:${fontsLoaded}:${JSON.stringify(st)}:${revealKey}:${layer.charReveal ?? ''}:${layer.letterSpacingEm ?? 0}:${layer.glowStrength ?? 0}:${layer.textAnim63State?.wordReveal ?? ''}:${layer.textAnim63State?.colorCycle ?? ''}:${layer.textAnim63State?.clipFrac ?? ''}:${layer.text}`;
   return cachedRaster(key, () => {
     const w = Math.max(2, Math.round(st.boxWidth * scale));
     const h = Math.max(2, Math.round(st.boxHeight * scale));
@@ -187,7 +239,27 @@ export function textRaster(layer: Extract<SceneLayer, { kind: 'text' }>, scale: 
           ctx.lineJoin = 'round';
           ctx.strokeText(line, x, y);
         }
-        if (gradientOp) {
+        if (layer.textAnim63State?.colorCycle || layer.textAnim63State?.wordReveal !== null
+          && layer.textAnim63State?.wordReveal !== undefined) {
+          const words = line.split(/(\s+)/);
+          const total = words.filter((x) => x.trim()).length;
+          const shown = Math.ceil(total * (layer.textAnim63State.wordReveal ?? 1));
+          let wx = st.direction === 'rtl' ? x + lw : x;
+          let wi = 0;
+          for (const part of words) {
+            if (!part) continue;
+            const pw = ctx.measureText(part).width;
+            if (part.trim()) {
+              if (wi < shown) {
+                ctx.fillStyle = layer.textAnim63State.colorCycle
+                  ? WORD_COLORS63[wi % WORD_COLORS63.length]! : st.color;
+                ctx.fillText(part, st.direction === 'rtl' ? wx - pw : wx, y);
+              }
+              wi++;
+            }
+            wx += st.direction === 'rtl' ? -pw : pw;
+          }
+        } else if (gradientOp) {
           const grad = ctx.createLinearGradient(0, y - fontPx / 2, 0, y + fontPx / 2);
           grad.addColorStop(0, gradientOp.color1); grad.addColorStop(1, gradientOp.color2);
           ctx.fillStyle = grad;
@@ -311,11 +383,12 @@ export function generatedSource(layer: SceneLayer, scale: number): TexImageSourc
     case 'background':
     case 'solid': return backgroundRaster(layer, scale);
     case 'motion': return cachedRaster(
-      `motion:${scale.toFixed(3)}:${Math.round((layer.progress ?? 1) * 120)}:${JSON.stringify(layer.motion)}`,
-      () => motionRaster(layer, scale));
+      `motion:${scale.toFixed(3)}:${Math.round((layer.progress ?? 1) * 240)}:${JSON.stringify(layer.motion)}:${JSON.stringify(layer.restore63?.motion63 ?? null)}`,
+      () => layer.restore63?.motion63 ? motion63Raster(layer, scale) : motionRaster(layer, scale));
     case 'vfx': return cachedRaster(
-      `vfx:${scale.toFixed(3)}:${Math.round((layer.progress ?? 0) * 240)}:${layer.box?.width}x${layer.box?.height}:${JSON.stringify(layer.vfx)}`,
-      () => vfxRaster(layer, scale));
+      `vfx:${scale.toFixed(3)}:${Math.round((layer.progress ?? 0) * 240)}:${layer.box?.width}x${layer.box?.height}:${JSON.stringify(layer.vfx)}:${JSON.stringify(layer.restore63 ?? null)}`,
+      () => layer.restore63?.transitionLayer ? transitionLayer63Raster(layer, scale)
+        : layer.restore63?.vfx63 ? vfx63Raster(layer, scale) : vfxRaster(layer, scale));
     case 'vector': return cachedRaster(
       `vector:${scale.toFixed(3)}:${JSON.stringify(layer.vectorShape)}`,
       () => vector52Raster(layer, scale));

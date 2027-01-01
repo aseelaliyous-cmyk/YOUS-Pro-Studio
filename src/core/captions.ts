@@ -37,6 +37,8 @@ export interface CaptionCue {
   endMs: number;
   /** نص عادي متعدد الأسطر بـ '\n'، بلا أسطر فارغة أو مسافات طرفية. */
   text: string;
+  /** Restore-63 per-line style/animation (optional). */
+  style63?: import('./restore63.js').CaptionLineStyle63;
 }
 
 export interface FrameRate {
@@ -205,7 +207,8 @@ export function validateCue(cue: unknown, index?: number): CaptionIssue[] {
 }
 
 function copyCue(cue: CaptionCue): CaptionCue {
-  return { id: cue.id, startMs: cue.startMs, endMs: cue.endMs, text: cue.text };
+  return { id: cue.id, startMs: cue.startMs, endMs: cue.endMs, text: cue.text, ...( cue.style63 ? { style63: { ...cue.style63 } } : {}),
+  };
 }
 
 /** يتحقق من كيو ويرمي CaptionError عند أول مشكلة، ويعيد نسخة نظيفة. */

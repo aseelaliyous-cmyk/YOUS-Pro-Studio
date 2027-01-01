@@ -1282,8 +1282,8 @@ function validateTextStyleTile(v: unknown, path: string): TextStyle {
     'letterSpacingEm']);
   const family = str(o.fontFamily, `${path}.fontFamily`, 128);
   if (/[<>"'\\;{}()]/.test(family)) fail(`${path}.fontFamily: اسم خط غير آمن`);
-  const weight = int(o.fontWeight, `${path}.fontWeight`, 400, 700);
-  if (weight !== 400 && weight !== 700) fail(`${path}.fontWeight: متوقع 400 أو 700`);
+  const weight = int(o.fontWeight, `${path}.fontWeight`, 400, 900);
+  if (![400, 500, 700, 800, 900].includes(weight)) fail(`${path}.fontWeight: متوقع 400/500/700/800/900`);
   if (o.filters !== undefined) {
     const errs = validateTextFilters(o.filters);
     if (errs.length) fail(`${path}.filters: ${errs[0]}`);
@@ -1291,7 +1291,7 @@ function validateTextStyleTile(v: unknown, path: string): TextStyle {
   return {
     fontFamily: family,
     fontSize: num(o.fontSize, `${path}.fontSize`, 8, 800),
-    fontWeight: weight as 400 | 700,
+    fontWeight: weight as 400 | 500 | 700 | 800 | 900,
     color: color(o.color, `${path}.color`),
     direction: oneOf(o.direction, `${path}.direction`, ['rtl', 'ltr'] as const),
     align: oneOf(o.align, `${path}.align`, ['start', 'center', 'end'] as const),
