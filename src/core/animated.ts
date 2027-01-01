@@ -286,7 +286,7 @@ export function trackingPointAt(
 /** Interpolated stabilization correction at a sequence frame. */
 export function stabilizationAt(
   analysis: StabilizationAnalysis, frame: number,
-): { dx: number; dy: number; confidence: number; sceneCut: boolean } | null {
+): { dx: number; dy: number; confidence: number; sceneCut: boolean; rotationDeg: number } | null {
   const hit = bracket(analysis.points, frame);
   if (!hit) return null;
   const { a, b, t } = hit;
@@ -294,5 +294,6 @@ export function stabilizationAt(
     dx: lerp(a.dx, b.dx, t), dy: lerp(a.dy, b.dy, t),
     confidence: lerp(a.confidence, b.confidence, t),
     sceneCut: a.sceneCut || b.sceneCut,
+    rotationDeg: lerp(a.rotationDeg ?? 0, b.rotationDeg ?? 0, t),
   };
 }

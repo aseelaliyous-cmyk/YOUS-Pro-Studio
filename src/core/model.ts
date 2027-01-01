@@ -21,6 +21,8 @@ import type {
 import type { BlurBrushMask52, VectorShape52 } from './gaps52.js';
 import type { MotionBlurSettings61 } from './motion61.js';
 import type { TileComposer } from './tiles.js';
+import type { Restore63Clip } from './restore63.js';
+export type { Restore63Clip } from './restore63.js';
 
 export type { MotionBlurSettings61 } from './motion61.js';
 export type {
@@ -61,7 +63,7 @@ export const APP_VERSION = '6.2.0';
 
 export interface Rational { num: number; den: number; }
 export type TrackKind = 'video' | 'audio' | 'adjustment' | 'caption';
-export type ClipKind = 'media' | 'sequence' | 'adjustment' | 'caption' | 'text' | 'shape' | 'background' | 'motion' | 'vfx' | 'vector' | 'particles' | 'tiles';
+export type ClipKind = 'media' | 'sequence' | 'adjustment' | 'caption' | 'text' | 'shape' | 'background' | 'motion' | 'vfx' | 'vector' | 'particles' | 'tiles' | 'sfx';
 export type AssetKind = 'video' | 'audio' | 'image';
 export type AssetState = 'online' | 'offline' | 'unsupported';
 
@@ -112,6 +114,8 @@ export interface StabilizationSettings {
   strength: number;   // 0..1
   smoothing: number;  // window frames (odd)
   cropZoom: number;   // >=1 compensating zoom
+  /** Restore-63: also correct camera rotation when analysis has it. */
+  correctRotation?: boolean;
 }
 export interface TrackingPointData {
   frame: number; x: number; y: number; scale: number; rotation: number;
@@ -128,6 +132,8 @@ export interface TrackingAnalysis {
 }
 export interface StabilizationPointData {
   frame: number; dx: number; dy: number; confidence: number; sceneCut: boolean;
+  /** Restore-63 rotation correction in degrees (absent in old analyses). */
+  rotationDeg?: number;
 }
 export interface StabilizationAnalysis {
   id: string; sourceClipId: string;
@@ -177,7 +183,7 @@ export type TextAlign = 'start' | 'center' | 'end';
 export interface TextStyle {
   fontFamily: FontFamily;
   fontSize: number;
-  fontWeight: 400 | 700;
+  fontWeight: 400 | 500 | 700 | 800 | 900;
   color: string;
   direction: TextDirection;
   align: TextAlign;
@@ -375,6 +381,8 @@ export interface Clip {
    *  expanded by scene evaluation into per-tile layers. Optional field;
    *  schema stays v8 and older projects load unchanged. */
   tileComposer?: TileComposer;
+  /** Restore-63 restored 4.4.5 features (optional; old projects unchanged). */
+  restore63?: Restore63Clip;
 }
 
 export interface Track {

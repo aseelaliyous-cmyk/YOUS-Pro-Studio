@@ -11,7 +11,7 @@ import {
   type MotionStyle, type VfxStyle, type ClipEffects, type FreeMask,
   type SkewQuad, type SpeedCurve, type AudioFxSettings, type LayerStyle59,
   type BlurBrushMask52, type VectorShape52, type ParticleStyle52,
-  type Transition52In, type CinematicPreset52, type MotionBlurSettings61,
+  type Transition52In, type CinematicPreset52, type MotionBlurSettings61, type Restore63Clip,
 } from './model.js';
 import { transitionNeedsPrevious } from './effects.js';
 import {
@@ -19,6 +19,7 @@ import {
 } from './keyframes.js';
 import { validateProject } from './validate.js';
 import { splitTileComposerAt } from './tiles.js';
+import { trimToPlayheadDelta63 } from './restore63.js';
 
 export class CommandError extends Error {
   constructor(readonly code: string, message: string) {
@@ -139,6 +140,7 @@ function getClip(state: EditorState, clipId: string): { seq: Sequence; track: Tr
 
 /** Track/clip kind compatibility (exported for bulk layer moves, 5.9). */
 export function compatible(track: Track, clip: Clip, state: EditorState): boolean {
+  if (clip.kind === 'sfx') return track.kind === 'audio';
   if (clip.kind === 'motion' || clip.kind === 'vfx' || clip.kind === 'vector' || clip.kind === 'particles' || clip.kind === 'tiles') return track.kind === 'video';
   if (track.kind === 'adjustment') return clip.kind === 'adjustment';
   if (track.kind === 'caption') return clip.kind === 'caption';
@@ -251,6 +253,7 @@ export interface AddClipInput {
   transition52?: Transition52In;
   cinematic52?: CinematicPreset52;
   tileComposer?: TileComposer;
+  restore63?: Restore63Clip;
   gradeOverride?: ColorGrade;
 }
 
@@ -298,6 +301,7 @@ export function addClip(state: EditorState, input: AddClipInput, idGen: IdGen = 
     if (input.transition52) clip.transition52 = clone(input.transition52);
     if (input.cinematic52) clip.cinematic52 = clone(input.cinematic52);
     if (input.tileComposer) clip.tileComposer = clone(input.tileComposer);
+    if (input.restore63) clip.restore63 = clone(input.restore63);
     if (input.gradeOverride) {
       clip.grade = clone(input.gradeOverride);
       clip.adjustment = {
@@ -440,6 +444,24 @@ export function moveClips(state: EditorState, clipIds: readonly string[], deltaF
       }
       clip.startFrame += delta;
       sortTrack(dest);
+    }
+    // Restore-63: SFX anchored to a moved clip follows it by the same delta
+    // when the destination slot is free.
+    const movedIds = new Set(clipIds);
+    for (const track of seq.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind !== 'sfx' || movedIds.has(clip.id)) continue;
+        const anchor = clip.restore63?.sfxAnchorClipId;
+        if (!anchor || !movedIds.has(anchor)) continue;
+        const newStart = clip.startFrame + delta;
+        if (newStart < 0) continue;
+        const probe: Clip = { ...clip, startFrame: newStart };
+        try {
+          assertNoOverlap(track, probe, new Set([clip.id]));
+          clip.startFrame = newStart;
+          sortTrack(track);
+        } catch { /* slot busy: SFX stays put */ }
+      }
     }
   });
 }
@@ -693,6 +715,7 @@ export interface ClipPatch {
   motionBlur?: MotionBlurSettings61 | null;
   /** Advanced Tile Composer document (null clears; kind must be tiles). */
   tileComposer?: TileComposer | null;
+  restore63?: Restore63Clip | null;
 }
 
 export function updateClipProps(state: EditorState, clipId: string, patch: ClipPatch): EditorState {
@@ -755,7 +778,7 @@ export function updateClipProps(state: EditorState, clipId: string, patch: ClipP
       if (patch.fadeOutFrames === null) delete clip.fadeOutFrames;
       else clip.fadeOutFrames = Math.round(patch.fadeOutFrames);
     }
-    const setOrClear = <K extends 'motion'|'vfx'|'effects'|'freeMask'|'skewQuad'|'speedCurve'|'audioFx'|'blurBrush'|'vectorShape'|'particles52'|'transition52'|'cinematic52'|'layerStyle'|'motionBlur'|'tileComposer'>(
+    const setOrClear = <K extends 'motion'|'vfx'|'effects'|'freeMask'|'skewQuad'|'speedCurve'|'audioFx'|'blurBrush'|'vectorShape'|'particles52'|'transition52'|'cinematic52'|'layerStyle'|'motionBlur'|'tileComposer'|'restore63'>(
       key: K, value: Clip[K] | null | undefined,
     ): void => {
       if (value === undefined) return;
@@ -777,6 +800,7 @@ export function updateClipProps(state: EditorState, clipId: string, patch: ClipP
     setOrClear('layerStyle', patch.layerStyle);
     setOrClear('motionBlur', patch.motionBlur);
     setOrClear('tileComposer', patch.tileComposer);
+    setOrClear('restore63', patch.restore63);
     if (patch.parentClipId !== undefined) {
       if (patch.parentClipId === null) delete clip.parentClipId;
       else clip.parentClipId = patch.parentClipId;
@@ -868,9 +892,10 @@ export function addElementClip(
 ): { state: EditorState; clipId: string } {
   const seq = seqOf(state);
   const duration = Math.max(1, Math.round(input.sourceOut - (input.sourceIn ?? 0)));
-  const videoTracks = seq.tracks.filter((t) => t.kind === 'video' && !t.locked);
+  const wantKind: TrackKind = input.kind === 'sfx' ? 'audio' : 'video';
+  const videoTracks = seq.tracks.filter((t) => t.kind === wantKind && !t.locked);
   if (videoTracks.length === 0) {
-    if (seq.tracks.some((t) => t.kind === 'video')) {
+    if (seq.tracks.some((t) => t.kind === wantKind)) {
       fail('TRACK_LOCKED', 'كل مسارات الفيديو مقفلة — افتح قفل مسار أولاً');
     }
     fail('NO_TRACK', 'لا يوجد مسار فيديو');
@@ -1321,4 +1346,120 @@ export class EditorStore {
     this.revision = 0;
     this.savedRevision = 0;
   }
+}
+
+// ---------------------------------------------------------- restore-63 tools
+/** Group clips (ordinary group, no merge): shared groupId, one undo step. */
+export function groupClips63(state: EditorState, clipIds: readonly string[], idGen: IdGen = newId): EditorState {
+  if (clipIds.length < 2) fail('BOUNDS', 'حدّد عنصرين على الأقل للتجميع');
+  const groupId = idGen();
+  return mutate(state, (draft) => {
+    const seq = seqOf(draft);
+    for (const id of clipIds) {
+      const found = findClip(seq, id) ?? fail('NOT_FOUND', 'المقطع غير موجود');
+      assertTrackUnlocked(found!.track);
+      found!.clip.restore63 = { ...(found!.clip.restore63 ?? {}), groupId };
+    }
+  });
+}
+export function ungroupClips63(state: EditorState, clipIds: readonly string[]): EditorState {
+  return mutate(state, (draft) => {
+    const seq = seqOf(draft);
+    const groups = new Set<string>();
+    for (const id of clipIds) {
+      const g = findClip(seq, id)?.clip.restore63?.groupId;
+      if (g) groups.add(g);
+    }
+    for (const track of seq.tracks) for (const clip of track.clips) {
+      if (clip.restore63?.groupId && groups.has(clip.restore63.groupId)) {
+        assertTrackUnlocked(track);
+        const { groupId: _g, ...rest } = clip.restore63;
+        if (Object.keys(rest).length) clip.restore63 = rest; else delete clip.restore63;
+      }
+    }
+  });
+}
+/** Expand a selection to whole groups (group moves/selects together). */
+export function expandGroupSelection63(state: EditorState, clipIds: readonly string[]): string[] {
+  const seq = seqOf(state);
+  const groups = new Set<string>();
+  for (const id of clipIds) {
+    const g = findClip(seq, id)?.clip.restore63?.groupId;
+    if (g) groups.add(g);
+  }
+  if (!groups.size) return [...clipIds];
+  const out = new Set(clipIds);
+  for (const track of seq.tracks) for (const clip of track.clips) {
+    if (clip.restore63?.groupId && groups.has(clip.restore63.groupId)) out.add(clip.id);
+  }
+  return [...out];
+}
+/** Delete an asset from the media library; refuses while clips use it
+ *  unless `removeClips` also removes those clips (one undo step). */
+export function deleteAsset63(state: EditorState, assetId: string, removeClips = false): EditorState {
+  const usedBy: string[] = [];
+  for (const seq of state.project.sequences) for (const track of seq.tracks) {
+    for (const clip of track.clips) {
+      if (clip.mediaId === assetId) usedBy.push(clip.id);
+      if (clip.restore63?.photoShow?.assetIds.includes(assetId)) usedBy.push(clip.id);
+    }
+  }
+  if (usedBy.length && !removeClips) {
+    fail('IN_USE', `الأصل مستخدم في ${usedBy.length} مقطعاً — احذف المقاطع أولاً أو اختر الحذف معها`);
+  }
+  return mutate(state, (draft) => {
+    for (const seq of draft.project.sequences) for (const track of seq.tracks) {
+      const before = track.clips.length;
+      track.clips = track.clips.filter((c) => c.mediaId !== assetId);
+      if (track.clips.length !== before) assertTrackUnlocked(track);
+      for (const clip of track.clips) {
+        if (clip.restore63?.photoShow) {
+          clip.restore63.photoShow.assetIds =
+            clip.restore63.photoShow.assetIds.filter((x) => x !== assetId);
+        }
+      }
+    }
+    draft.project.mediaPool = draft.project.mediaPool.filter((a) => a.id !== assetId);
+    draft.session.selection = draft.session.selection.filter(
+      (id) => !usedBy.includes(id));
+  });
+}
+/** Trim clip edge to the playhead (Q = start edge, W = end edge). */
+export function trimClipToPlayhead63(
+  state: EditorState, clipId: string, edge: 'start' | 'end', playhead: number,
+): EditorState {
+  const seq = seqOf(state);
+  const found = findClip(seq, clipId) ?? fail('NOT_FOUND', 'المقطع غير موجود');
+  const clip = found!.clip;
+  const delta = trimToPlayheadDelta63(clip.startFrame, clipEndFrame(clip), playhead, edge);
+  if (delta === null) fail('BOUNDS', 'المؤشر خارج المقطع — ضعه داخل المقطع أولاً');
+  return trimClip(state, clipId, edge, delta!);
+}
+/** Flip media/text/shape horizontally or vertically (render + export). */
+export function flipClip63(state: EditorState, clipId: string, axis: 'x' | 'y'): EditorState {
+  const seq = seqOf(state);
+  const found = findClip(seq, clipId) ?? fail('NOT_FOUND', 'المقطع غير موجود');
+  const cur = found!.clip.restore63 ?? {};
+  const next = axis === 'x' ? { ...cur, flipX: !cur.flipX } : { ...cur, flipY: !cur.flipY };
+  if (!next.flipX) delete next.flipX;
+  if (!next.flipY) delete next.flipY;
+  return updateClipProps(state, clipId, {
+    restore63: Object.keys(next).length ? next : null,
+  });
+}
+/** Independent exit transition on a clip (restore-63). */
+export function setClipTransitionOut63(
+  state: EditorState, clipId: string,
+  transition: { type: string; durationFrames: number; direction: string } | null,
+): EditorState {
+  const seq = seqOf(state);
+  const found = findClip(seq, clipId) ?? fail('NOT_FOUND', 'المقطع غير موجود');
+  if (transition && transition.durationFrames > clipDurationFrames(found!.clip)) {
+    fail('BOUNDS', 'مدة انتقال الخروج أطول من المقطع');
+  }
+  const cur = { ...(found!.clip.restore63 ?? {}) };
+  if (transition) cur.transitionOut = transition; else delete cur.transitionOut;
+  return updateClipProps(state, clipId, {
+    restore63: Object.keys(cur).length ? cur : null,
+  });
 }

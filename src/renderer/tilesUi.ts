@@ -1014,9 +1014,9 @@ export class TilesUi {
             style.fontSize = Math.max(8, Math.min(800, v));
           })),
         selectInput('وزن خط البلاطة', String(st.fontWeight),
-          [['400', 'عادي'], ['700', 'عريض']],
+          [['400', 'عادي 400'], ['500', 'متوسط 500'], ['700', 'عريض 700'], ['800', 'أعرض 800'], ['900', 'أسود 900']],
           (v) => editStyle('وزن خط بلاطة', (style) => {
-            style.fontWeight = Number(v) as 400 | 700;
+            style.fontWeight = Number(v) as 400 | 500 | 700 | 800 | 900;
           })),
         colorInput('لون نص البلاطة', st.color, (v) =>
           editStyle('لون نص بلاطة', (style) => { style.color = v; },

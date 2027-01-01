@@ -67,6 +67,14 @@ export function parseAssetId(payload: unknown): string {
   return payload;
 }
 
+
+/** SFX segments carry a synthetic assetId `sfx63:<id>` (no library asset). */
+function parseSegmentAssetId(a: Record<string, unknown>): string {
+  if (typeof a.sfxId === 'string' && /^[a-zA-Z]{2,24}$/.test(a.sfxId)
+    && a.assetId === `sfx63:${a.sfxId}`) return a.assetId;
+  return parseAssetId(a.assetId);
+}
+
 export function parseProjectId(payload: unknown): string {
   if (typeof payload !== 'string' || !UUID_RE.test(payload)) throw new IpcError('expected project UUID');
   return payload;
@@ -202,10 +210,10 @@ export function parseExportRequest(payload: unknown): ExportRequest {
   const audio = o.audio.map((item, i) => {
     if (typeof item !== 'object' || item === null) throw new IpcError(`audio[${i}] must be an object`);
     const a = item as Record<string, unknown>;
-    const segAllowed = ['assetId', 'startSec', 'durationSec', 'sourceInSec', 'speed', 'gainDb', 'pan', 'trackId', 'trackAudio', 'audioFx', 'reverse'];
+    const segAllowed = ['assetId', 'startSec', 'durationSec', 'sourceInSec', 'speed', 'gainDb', 'pan', 'trackId', 'trackAudio', 'audioFx', 'reverse', 'sfxId'];
     for (const k of Object.keys(a)) if (!segAllowed.includes(k)) throw new IpcError(`unknown audio[${i}] field: ${k}`);
     const seg = {
-      assetId: parseAssetId(a.assetId),
+      assetId: parseSegmentAssetId(a),
       startSec: finite(a.startSec, `audio[${i}].startSec`, 0, 7200),
       durationSec: finite(a.durationSec, `audio[${i}].durationSec`, 0.001, 7200),
       sourceInSec: finite(a.sourceInSec, `audio[${i}].sourceInSec`, 0, 604800),
@@ -217,6 +225,8 @@ export function parseExportRequest(payload: unknown): ExportRequest {
       ...(a.audioFx !== undefined
         ? { audioFx: normalizeAudioFx(a.audioFx as AudioFxSettings) } : {}),
       ...(a.reverse !== undefined ? { reverse: a.reverse === true } : {}),
+      ...(typeof a.sfxId === 'string' && /^[a-zA-Z]{2,24}$/.test(a.sfxId)
+        ? { sfxId: a.sfxId } : {}),
     };
     if (seg.startSec + seg.durationSec > durationSec + 1) {
       throw new IpcError(`audio[${i}] extends beyond export duration`);
@@ -359,10 +369,10 @@ function parseAudioSegments(raw: unknown, durationSec: number): ExportAudioSegme
   return raw.map((item, i) => {
     if (typeof item !== 'object' || item === null) throw new IpcError(`audio[${i}] must be an object`);
     const a = item as Record<string, unknown>;
-    const segAllowed = ['assetId', 'startSec', 'durationSec', 'sourceInSec', 'speed', 'gainDb', 'pan', 'trackId', 'trackAudio', 'audioFx', 'reverse'];
+    const segAllowed = ['assetId', 'startSec', 'durationSec', 'sourceInSec', 'speed', 'gainDb', 'pan', 'trackId', 'trackAudio', 'audioFx', 'reverse', 'sfxId'];
     for (const k of Object.keys(a)) if (!segAllowed.includes(k)) throw new IpcError(`unknown audio[${i}] field: ${k}`);
     const seg: ExportAudioSegment = {
-      assetId: parseAssetId(a.assetId),
+      assetId: parseSegmentAssetId(a),
       startSec: finite(a.startSec, `audio[${i}].startSec`, 0, 7200),
       durationSec: finite(a.durationSec, `audio[${i}].durationSec`, 0.001, 7200),
       sourceInSec: finite(a.sourceInSec, `audio[${i}].sourceInSec`, 0, 604800),
@@ -374,6 +384,8 @@ function parseAudioSegments(raw: unknown, durationSec: number): ExportAudioSegme
       ...(a.audioFx !== undefined
         ? { audioFx: normalizeAudioFx(a.audioFx as AudioFxSettings) } : {}),
       ...(a.reverse !== undefined ? { reverse: a.reverse === true } : {}),
+      ...(typeof a.sfxId === 'string' && /^[a-zA-Z]{2,24}$/.test(a.sfxId)
+        ? { sfxId: a.sfxId } : {}),
     };
     if (seg.startSec + seg.durationSec > durationSec + 1) throw new IpcError(`audio[${i}] extends beyond duration`);
     return seg;

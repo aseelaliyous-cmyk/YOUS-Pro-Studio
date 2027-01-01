@@ -56,6 +56,7 @@ import {
   NativeEngine60, parseHwEncoders60, hwEncoderName60, HW_FAMILIES60,
 } from './nativeEngine60.js';
 import { decideRoute60, type DeviceCaps60 } from '../core/engine60.js';
+import { sfxById63, sfxWavBytes63 } from '../core/restore63.js';
 import type { EngineInfo60 } from '../shared/ipc.js';
 
 const SMOKE = process.argv.includes('--smoke-test') || process.env.YOUS_SMOKE === '1';
@@ -229,7 +230,51 @@ async function refreshAssetStates(project: Project): Promise<void> {
   }
 }
 
-async function importPaths(paths: string[]): Promise<ImportResult> {
+async function expandImportPaths63(paths: string[]): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 4 || out.length >= MAX_IMPORT_FILES) return;
+    let entries;
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full, depth + 1);
+      else if (entry.isFile()) out.push(full);
+      if (out.length >= MAX_IMPORT_FILES) return;
+    }
+  };
+  for (const p of paths) {
+    try {
+      const stat = await fs.stat(p);
+      if (stat.isDirectory()) await walk(p, 0);
+      else out.push(p);
+    } catch { out.push(p); }
+  }
+  return out;
+}
+
+async function convertHeic63(filePath: string): Promise<string> {
+  const dir = path.join(app.getPath('userData'), 'heic63');
+  await fs.mkdir(dir, { recursive: true });
+  const hash = createHash('sha256').update(filePath).digest('hex').slice(0, 24);
+  const out = path.join(dir, `${hash}.jpg`);
+  try { await fs.access(out); return out; } catch { /* convert below */ }
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(ffmpegPath(), [
+      '-hide_banner', '-y', '-i', filePath, '-frames:v', '1', '-q:v', '2', out,
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let tail = '';
+    child.stderr.on('data', (d: Buffer) => { tail = (tail + d.toString()).slice(-1024); });
+    child.on('error', reject);
+    child.on('close', (code) => code === 0 ? resolve()
+      : reject(new Error(`تعذّر تحويل HEIC ${path.basename(filePath)}: ${tail.split('\n').pop() ?? code}`)));
+  });
+  return out;
+}
+
+async function importPaths(rawPaths: string[]): Promise<ImportResult> {
+  let paths = await expandImportPaths63(rawPaths);
   const result: ImportResult = { canceled: false, assets: [], errors: [] };
   if (paths.length > MAX_IMPORT_FILES) {
     result.errors.push(`عدد الملفات يتجاوز الحد (${MAX_IMPORT_FILES})`);
@@ -237,7 +282,10 @@ async function importPaths(paths: string[]): Promise<ImportResult> {
   }
   for (const p of paths) {
     try {
-      const asset = await inspectMediaFile(p, { ffprobePath: ffprobePath() });
+      const isHeic = /\.(heic|heif)$/i.test(p);
+      const effective = isHeic ? await convertHeic63(p) : p;
+      const asset = await inspectMediaFile(effective, { ffprobePath: ffprobePath() });
+      if (isHeic) asset.name = path.basename(p);
       result.assets.push(registry.register(asset));
     } catch (err) {
       result.errors.push(err instanceof Error ? err.message : String(err));
@@ -299,6 +347,25 @@ async function openExternalProject(filePath: string): Promise<void> {
   }
 }
 
+async function rememberRecent63(projectId: string, filePath: string): Promise<void> {
+  try {
+    const file = path.join(app.getPath('userData'), 'recent63.json');
+    let map: Record<string, string> = {};
+    try { map = JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, string>; } catch { /* first */ }
+    map[projectId] = filePath;
+    const entries = Object.entries(map).slice(-30);
+    await fs.writeFile(file, JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* recent registry is best-effort */ }
+}
+async function recentPath63(projectId: string): Promise<string | null> {
+  try {
+    const file = path.join(app.getPath('userData'), 'recent63.json');
+    const map = JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, string>;
+    const p = map[projectId];
+    return typeof p === 'string' && p.endsWith('.youspro') ? p : null;
+  } catch { return null; }
+}
+
 function registerIpc(): void {
   // 5.9 developer links: allowlisted HTTPS hosts only (ipcValidation).
   ipcMain.handle(CHANNELS.appOpenExternal, async (event, payload: unknown): Promise<boolean> => {
@@ -345,6 +412,7 @@ function registerIpc(): void {
     registry.registerAll(project.mediaPool);
     currentProjectPath = filePath;
     rendererDirty = false;
+    await rememberRecent63(project.id, filePath);
     return {
       canceled: false, project: sanitizeProjectForRenderer(project),
       fileName: path.basename(filePath),
@@ -368,6 +436,7 @@ function registerIpc(): void {
     const withPaths = registry.attachPaths(validateProject(project));
     await saveProjectToFile(target, withPaths);
     currentProjectPath = target;
+    await rememberRecent63(project.id, target);
     rendererDirty = false;
     return { canceled: false, fileName: path.basename(target) };
   });
@@ -378,7 +447,7 @@ function registerIpc(): void {
       title: 'استيراد وسائط',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'وسائط', extensions: ['mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi', 'mpg', 'mpeg', 'ts', 'mts', 'wmv', 'mp3', 'wav', 'aac', 'm4a', 'ogg', 'opus', 'flac', 'aiff', 'aif', 'wma', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif'] },
+        { name: 'وسائط', extensions: ['mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi', 'mpg', 'mpeg', 'ts', 'mts', 'wmv', 'mp3', 'wav', 'aac', 'm4a', 'ogg', 'opus', 'flac', 'aiff', 'aif', 'wma', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif', 'heic', 'heif'] },
       ],
     });
     if (picked.canceled) return { canceled: true, assets: [], errors: [] };
@@ -410,6 +479,48 @@ function registerIpc(): void {
   ipcMain.handle(CHANNELS.assetRefresh, async (event, payload: unknown) => {
     guard(event, CHANNELS.assetRefresh);
     return registry.refresh(parseAssetId(payload));
+  });
+
+  ipcMain.handle(CHANNELS.projectOpenRecent, async (event, payload: unknown): Promise<OpenProjectResult> => {
+    guard(event, CHANNELS.projectOpenRecent);
+    const projectId = parseProjectId(payload);
+    const filePath = await recentPath63(projectId);
+    if (!filePath) return { canceled: true };
+    const { project, recoveredFromBackup } = await loadProjectFromFile(filePath);
+    await refreshAssetStates(project);
+    registry.clear();
+    registry.registerAll(project.mediaPool);
+    currentProjectPath = filePath;
+    rendererDirty = false;
+    return {
+      canceled: false, project: sanitizeProjectForRenderer(project),
+      fileName: path.basename(filePath),
+      ...(recoveredFromBackup ? { recoveredFromBackup: true } : {}),
+    };
+  });
+
+  ipcMain.handle(CHANNELS.assetRelinkFolder, async (event): Promise<ImportResult> => {
+    guard(event, CHANNELS.assetRelinkFolder);
+    const picked = await dialog.showOpenDialog(mainWindow!, {
+      title: 'إعادة ربط جماعية: اختر مجلد الوسائط المفقودة',
+      properties: ['openDirectory'],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { canceled: true, assets: [], errors: [] };
+    }
+    const folder = picked.filePaths[0]!;
+    const result: ImportResult = { canceled: false, assets: [], errors: [] };
+    for (const asset of registry.all()) {
+      if (asset.state === 'online') continue;
+      try {
+        const candidate = await registry.findRelinkCandidate(asset.id, folder);
+        if (candidate) result.assets.push(await registry.relink(asset.id, candidate));
+        else result.errors.push(`لم يُعثر على «${asset.name}» بالبصمة في المجلد`);
+      } catch (err) {
+        result.errors.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    return result;
   });
 
   ipcMain.handle(CHANNELS.recoveryList, async (event) => {
@@ -491,13 +602,26 @@ function registerIpc(): void {
     return proxyManager.list();
   });
 
+  // Restore-63: materialize synthesized SFX WAVs in userData (main only).
+  const sfxPath63 = async (sfxId: string): Promise<string> => {
+    if (!sfxById63(sfxId)) throw new Error(`unknown SFX id: ${sfxId}`);
+    const dir = path.join(app.getPath('userData'), 'sfx63');
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, `${sfxId}.wav`);
+    try { await fs.access(file); } catch {
+      await fs.writeFile(file, sfxWavBytes63(sfxId));
+    }
+    return file;
+  };
+
   // ---------------------------------------------------------- Phase 2: export
   ipcMain.handle(CHANNELS.exportStart, async (event, payload: unknown): Promise<ExportStartResult> => {
     guard(event, CHANNELS.exportStart);
     const request = parseExportRequest(payload);
     // Resolve audio asset ids to paths in main only; offline audio is an
     // explicit error, never a silent drop.
-    const audio: ExportAudioInput[] = request.audio.map((seg) => {
+    const audio: ExportAudioInput[] = await Promise.all(request.audio.map(async (seg) => {
+      if (seg.sfxId) return { ...seg, path: await sfxPath63(seg.sfxId) };
       const asset = registry.get(seg.assetId);
       const filePath = registry.pathFor(seg.assetId);
       if (!asset || !filePath) throw new Error(`unknown audio asset id: ${seg.assetId}`);
@@ -505,7 +629,7 @@ function registerIpc(): void {
         throw new Error(`أصل الصوت «${asset.name}» غير متصل؛ أعد ربطه قبل التصدير`);
       }
       return { ...seg, path: filePath };
-    });
+    }));
     let target: string;
 
     if (GOLDEN_DIR) {
@@ -926,9 +1050,9 @@ function registerIpc(): void {
   ipcMain.handle(CHANNELS.audioLoudnessMix, async (event, payload: unknown) => {
     guard(event, CHANNELS.audioLoudnessMix);
     const request = parseLoudnessMixRequest(payload);
-    const clips: ExportAudioInput[] = request.audio.map((seg) => ({
-      ...seg, path: assetPathOrThrow(seg.assetId),
-    }));
+    const clips: ExportAudioInput[] = await Promise.all(request.audio.map(async (seg) => ({
+      ...seg, path: seg.sfxId ? await sfxPath63(seg.sfxId) : assetPathOrThrow(seg.assetId),
+    })));
     const tmpDir = path.join(app.getPath('userData'), 'loudness');
     await fs.mkdir(tmpDir, { recursive: true });
     const mixPath = path.join(tmpDir, `mix-${Date.now()}.wav`);
@@ -1818,6 +1942,19 @@ async function runSmoke(win: BrowserWindow): Promise<void> {
     }
 
 
+    if (process.env.YOUS_RESTORE63_DIR) {
+      const dir63 = process.env.YOUS_RESTORE63_DIR;
+      await fs.mkdir(dir63, { recursive: true });
+      const report63 = await win.webContents.executeJavaScript(
+        'window.__yousTest.stage63()',
+      ) as Record<string, unknown>;
+      await new Promise((r) => setTimeout(r, 400));
+      const shot63 = await win.webContents.capturePage();
+      await fs.writeFile(path.join(dir63, 'stage63.png'), shot63.toPNG());
+      console.log(`YOUS_RESTORE63 ${JSON.stringify({ ...report63, consoleErrors })}`);
+      app.exit(ok && report63.ok === true && consoleErrors.length === 0 ? 0 : 1);
+      return;
+    }
     if (process.env.YOUS_PRIORITIES_DIR) {
       // Priorities 1-11 + library drag: 25 staged fixture videos
       // (distinct colours + tones 200+i*50Hz) -> renderer stage ->

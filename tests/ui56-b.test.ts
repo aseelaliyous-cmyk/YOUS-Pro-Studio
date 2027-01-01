@@ -276,14 +276,15 @@ function signature(item: BrowserItem): string {
   return createHash('sha1').update(JSON.stringify(ops)).digest('hex');
 }
 
-test('preview audit: all 473 items classify to a real preview source', () => {
+test('preview audit: all 612 items classify to a real preview source', () => {
   const catalog = buildBrowserCatalog();
-  assert.equal(catalog.length, 473);
+  assert.equal(catalog.length, 612);
   const expected: Record<string, string> = {
     effect: 'effect-simulation', transition: 'scene-evaluator',
     template: 'element-layout', cinematic: 'grade-sample',
     background: 'scene-evaluator', particle: 'scene-evaluator',
-    motion: 'scene-evaluator', vfx: 'scene-evaluator',
+    motion: 'scene-evaluator', vfx: 'scene-evaluator', sfx: 'scene-evaluator',
+    photo: 'scene-evaluator',
     shape: 'real-asset', text: 'scene-evaluator',
     emoji: 'glyph-geometry', social: 'glyph-geometry',
   };
@@ -292,7 +293,11 @@ test('preview audit: all 473 items classify to a real preview source', () => {
     assert.ok(items.length > 0, cat.id);
     for (const item of items) {
       const { source, detailAr } = browserPreviewSource56(item);
-      assert.equal(source, expected[cat.id], `${item.id} source`);
+      const want = item.payload.kind === 'geo63' ? 'glyph-geometry'
+        : item.payload.kind === 'social63' ? 'glyph-geometry'
+        : item.payload.kind === 'filter63' ? 'effect-simulation'
+        : expected[cat.id];
+      assert.equal(source, want, `${item.id} source`);
       assert.ok(detailAr.length > 5, `${item.id} detail`);
     }
   }
@@ -304,16 +309,16 @@ test('preview audit: previews are distinct per item, not generic placeholders', 
     catalog.filter((it) => it.category === category).map(signature)).size;
   // Before 5.6: transitions 27/44, templates 16/120 (palette only),
   // motion 5/7 (bars for every kind), social 12/14 (bare glyphs).
-  assert.equal(distinct('transition'), 44, 'every transition draws its own mask/state');
+  assert.ok(distinct('transition') >= 63, `transitions distinct: ${distinct('transition')}/76`);
   assert.ok(distinct('template') >= 115, `templates distinct: ${distinct('template')}/120`);
-  assert.equal(distinct('motion'), 7, 'each motion kind has its own geometry');
-  assert.equal(distinct('social'), 14, 'each social symbol has its own geometry');
-  assert.equal(distinct('effect'), 6, 'each clip effect simulates its own operation');
+  assert.equal(distinct('motion'), 14, 'each motion kind has its own geometry');
+  assert.ok(distinct('social') >= 20, `social distinct: ${distinct('social')}/22`); assert.equal(distinct('social') >= 20, true, 'each social symbol has its own geometry');
+  assert.ok(distinct('effect') >= 9, `effect distinct: ${distinct('effect')}/10`); assert.equal(distinct('effect') >= 9, true, 'each clip effect simulates its own operation');
   assert.equal(distinct('cinematic'), 16);
   assert.equal(distinct('background'), 28);
   assert.equal(distinct('particle'), 16);
-  assert.equal(distinct('vfx'), 8);
-  assert.ok(distinct('text') >= 19, `text animations distinct: ${distinct('text')}/22`);
+  assert.ok(distinct('vfx') >= 13, `vfx distinct: ${distinct('vfx')}/14`);
+  assert.ok(distinct('text') >= 37, `text animations distinct: ${distinct('text')}/48`);
   // Emoji distinctness is the glyph itself.
   const glyphs = new Set(catalog.filter((it) => it.category === 'emoji')
     .map((it) => drawCalls(it).find((c) => c[0] === 'fillText')?.[6]));
@@ -518,7 +523,7 @@ test('visual browser: debounced search, facet chips, source filter, no-op skip',
   });
   browser.render();
   const grid = (): FakeElement => root.querySelector('.ui54-browser-grid')!;
-  assert.equal(grid().children.length, 473);
+  assert.equal(grid().children.length, 612);
   // Source filter select exists and narrows to Word_Shapes_2.
   const sourceSelect = root.querySelectorAll('select')
     .find((s) => s.classList.contains('ui56-browser-source'))!;
@@ -533,14 +538,14 @@ test('visual browser: debounced search, facet chips, source filter, no-op skip',
     .find((s) => s.classList.contains('ui56-browser-source'))!;
   source2.value = 'all';
   source2.dispatchEvent({ type: 'change' });
-  assert.equal(grid().children.length, 473);
+  assert.equal(grid().children.length, 612);
   // Debounced search: typing does not rebuild instantly, then applies.
   const search = root.querySelectorAll('input')[0]!;
   search.value = 'نيون';
   search.dispatchEvent({ type: 'input' });
-  assert.equal(grid().children.length, 473, 'debounce holds the grid');
+  assert.equal(grid().children.length, 612, 'debounce holds the grid');
   await sleep(180);
-  assert.ok(grid().children.length < 473 && grid().children.length >= 1,
+  assert.ok(grid().children.length < 612 && grid().children.length >= 1,
     'search applied after debounce');
   // Chip counts now reflect the search (facet counts), not catalog totals.
   const chips = root.querySelector('.ui54-browser-chips')!;

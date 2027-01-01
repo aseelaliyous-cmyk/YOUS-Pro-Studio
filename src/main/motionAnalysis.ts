@@ -230,12 +230,50 @@ export async function runStabilizeJob(
     }
   }
   flushSegment(frames.length);
+  // Restore-63 rotation: shift of left vs right halves -> roll delta,
+  // cumulative path smoothed; correction is the deviation from smooth.
+  const halfW = Math.floor(width / 2);
+  const rollDelta: number[] = [0];
+  for (let i = 1; i < frames.length; i++) {
+    if (shifts[i - 1]!.sceneCut) { rollDelta.push(0); continue; }
+    const prevL = cropGray(frames[i - 1]!, { x: 0, y: 0, w: halfW, h: height });
+    const curL = cropGray(frames[i]!, { x: 0, y: 0, w: halfW, h: height });
+    const prevR = cropGray(frames[i - 1]!, { x: halfW, y: 0, w: width - halfW, h: height });
+    const curR = cropGray(frames[i]!, { x: halfW, y: 0, w: width - halfW, h: height });
+    let delta = 0;
+    if (prevL && curL && prevR && curR) {
+      const maxShift = Math.max(8, Math.round(width * 0.04));
+      const sl = estimateShift(prevL, curL, { maxShift });
+      const sr = estimateShift(prevR, curR, { maxShift });
+      if (sl.confidence > 0.3 && sr.confidence > 0.3) {
+        delta = Math.atan2(sr.dy - sl.dy, Math.max(1, halfW)) * 180 / Math.PI;
+        delta = Math.max(-3, Math.min(3, delta));
+      }
+    }
+    rollDelta.push(delta);
+  }
+  const rollPath: number[] = [];
+  let acc = 0;
+  for (let i = 0; i < frames.length; i++) {
+    if (i > 0 && shifts[i - 1]!.sceneCut) acc = 0;
+    acc += rollDelta[i] ?? 0;
+    rollPath.push(acc);
+  }
+  const win = Math.max(1, request.smoothingWindow);
+  const rollCorrection = rollPath.map((v, i) => {
+    let sum = 0, n = 0;
+    for (let j = Math.max(0, i - win); j <= Math.min(rollPath.length - 1, i + win); j++) {
+      sum += rollPath[j]!; n++;
+    }
+    return -(v - sum / Math.max(1, n));
+  });
   const points = corrections.map((correction, i) => ({
     frameOffset: i,
     dx: correction.x / width,
     dy: correction.y / height,
     confidence: i === 0 ? 1 : shifts[i - 1]!.confidence,
     sceneCut: i > 0 && shifts[i - 1]!.sceneCut,
+    rotationDeg: rollCorrection[i] ?? 0,
   }));
   control.onProgress(1, 'اكتمل التثبيت');
   return {

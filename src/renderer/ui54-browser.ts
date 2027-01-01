@@ -37,6 +37,12 @@ import { defaultClipEffects } from '../core/fx51.js';
 import { SHAPES_CATALOG, shapeById } from '../core/shapesCatalog.js';
 import { el } from './panelContext.js';
 import { arabicCollator56, normalizeArabicSearch56 } from './ui54-library.js';
+import {
+  GEO_SHAPES63, MOTION63_CATALOG, PHOTO_SHOW63_CATALOG, SFX_CATALOG63,
+  SOCIAL63, TEXT_ANIM63_CATALOG, VFX63_CATALOG, evaluateTextAnim63,
+  geoShapePoints63, photoShowLayout63, synthSfxPcm63,
+  applyFilter63Pixel, defaultMotion63, transitionLayerState63,
+} from '../core/restore63.js';
 
 export { normalizeArabicSearch56 };
 
@@ -57,7 +63,8 @@ export function shapeStickerImage(catalogId: string): HTMLImageElement | null {
 
 export type BrowserCategory =
   | 'effect' | 'transition' | 'template' | 'cinematic' | 'background'
-  | 'particle' | 'motion' | 'vfx' | 'shape' | 'text' | 'emoji' | 'social';
+  | 'particle' | 'motion' | 'vfx' | 'shape' | 'text' | 'emoji' | 'social'
+  | 'sfx' | 'photo';
 
 export const BROWSER_CATEGORIES: readonly { id: BrowserCategory; nameAr: string }[] = [
   { id: 'effect', nameAr: 'مؤثرات مقطع' },
@@ -72,6 +79,8 @@ export const BROWSER_CATEGORIES: readonly { id: BrowserCategory; nameAr: string 
   { id: 'text', nameAr: 'نصوص متحركة' },
   { id: 'emoji', nameAr: 'إيموجي' },
   { id: 'social', nameAr: 'رموز اجتماعية' },
+  { id: 'sfx', nameAr: 'مؤثرات صوتية' },
+  { id: 'photo', nameAr: 'عرض صور' },
 ];
 
 export interface BrowserItem {
@@ -163,6 +172,64 @@ export function buildBrowserCatalog(): BrowserItem[] {
     out.push(item(`social:${s.id}`, 'social', s.nameAr,
       `${s.category} · ${s.ctaAr ?? s.glyph}`, `${s.nameAr} ${s.keywords.join(' ')}`,
       { kind: 'social', ref: s.id, data: { glyph: s.glyph, color: s.defaultColor } }));
+  }
+  // Restore-63: restored 4.4.5 content.
+  for (const e of SFX_CATALOG63) {
+    out.push(item(`sfx63:${e.id}`, 'sfx', e.nameAr,
+      `${e.category} · ${e.durationSec}ث · معاينة صوتية عند التمرير/النقر`,
+      `${e.nameAr} ${e.category} ${e.keywords.join(' ')} صوت مؤثر`,
+      { kind: 'sfx63', ref: e.id }));
+  }
+  for (const m of MOTION63_CATALOG) {
+    out.push(item(`motion63:${m.kind}`, 'motion', m.nameAr, m.description,
+      `${m.nameAr} ${m.keywords.join(' ')}`, { kind: 'motion63', ref: m.kind }));
+  }
+  for (const ph of PHOTO_SHOW63_CATALOG) {
+    out.push(item(`photo63:${ph.style}`, 'photo', ph.nameAr, ph.description,
+      `${ph.nameAr} صور عرض`, { kind: 'photo63', ref: ph.style }));
+  }
+  for (const a of TEXT_ANIM63_CATALOG) {
+    out.push(item(`anim63:${a.id}`, 'text', a.nameAr,
+      `${a.category}${a.loop ? ' · مستمرة' : ''}`,
+      `${a.nameAr} ${a.category} حركة نص`, { kind: 'animation63', ref: a.id }));
+  }
+  for (const v of VFX63_CATALOG) {
+    out.push(item(`vfx63:${v.kind}`, 'vfx', v.nameAr, v.description,
+      `${v.nameAr} مؤثر`, { kind: 'vfx63', ref: v.kind, data: { color: v.color } }));
+  }
+  for (const g of GEO_SHAPES63) {
+    out.push(item(`geo63:${g.id}`, 'shape', `شكل ${g.nameAr}`,
+      'شكل هندسي قابل للتلوين بنقرة', `${g.nameAr} شكل هندسي تلوين`,
+      { kind: 'geo63', ref: g.id }));
+  }
+  for (const so of SOCIAL63) {
+    out.push(item(`social63:${so.id}`, 'social', so.nameAr, so.ctaAr,
+      `${so.nameAr} اجتماعي`, { kind: 'social63', ref: so.id,
+        data: { glyph: so.glyph, color: so.color } }));
+  }
+  for (const [fid, name, desc] of [
+    ['sepia', 'فلتر سيبيا', 'درجات بنية دافئة كلاسيكية'],
+    ['negative', 'فلتر سلبي', 'عكس الألوان Negative'],
+    ['recolor', 'إعادة تلوين لونية', 'تدوير درجة اللون Hue'],
+    ['blur-fill', 'خلفية مموّهة مالئة', 'ملء الفراغ بنسخة مموّهة من الصورة'],
+  ] as const) {
+    out.push(item(`filter63:${fid}`, 'effect', name, desc,
+      `${name} فلتر`, { kind: 'filter63', ref: fid }));
+  }
+  for (const e of TRANSITION_CATALOG) {
+    out.push(item(`trout63:${e.type}`, 'transition', `خروج: ${e.nameAr}`,
+      'انتقال خروج مستقل في نهاية المقطع المحدد',
+      `${e.nameAr} خروج انتقال`, { kind: 'transition-out63', ref: e.type }));
+  }
+  for (const [tid, name] of [
+    ['flash', 'طبقة وميض'], ['fade-black', 'طبقة تلاشٍ لأسود'],
+    ['fade-white', 'طبقة تلاشٍ لأبيض'], ['wipe', 'طبقة مسح'],
+    ['blur-dissolve', 'طبقة ذوبان ضبابي'], ['zoom-blur', 'طبقة زوم ضبابي'],
+    ['glitch-cut', 'طبقة تشويش'], ['dip-color', 'طبقة غمس لوني'],
+  ] as const) {
+    out.push(item(`trlayer63:${tid}`, 'transition', name,
+      'طبقة انتقال حرة فوق أي موضع في التايملاين',
+      `${name} طبقة انتقال حرة`, { kind: 'transition-layer63', ref: tid }));
   }
   return out;
 }
@@ -379,6 +446,17 @@ export function browserPreviewSource56(
       return { source: 'glyph-geometry', detailAr: 'حرف الإيموجي نفسه من الكتالوج' };
     case 'social':
       return { source: 'glyph-geometry', detailAr: 'هندسة الرمز المتجهية socialSymbolGeometry بلونه وزر CTA' };
+    case 'sfx63':
+      return { source: 'scene-evaluator', detailAr: 'موجة الصوت المولّدة فعلياً synthSfxPcm63' };
+    case 'motion63': case 'photo63': case 'animation63': case 'vfx63':
+    case 'transition-out63': case 'transition-layer63':
+      return { source: 'scene-evaluator', detailAr: 'مقيّمات restore63 نفسها المستخدمة في المعاينة والتصدير' };
+    case 'filter63':
+      return { source: 'effect-simulation', detailAr: 'أشرطة لونية محوّلة بـapplyFilter63Pixel' };
+    case 'geo63':
+      return { source: 'glyph-geometry', detailAr: 'هندسة الشكل geoShapePoints63' };
+    case 'social63':
+      return { source: 'glyph-geometry', detailAr: 'رمز عام بلا شعارات منصات محمية' };
     default:
       return { source: 'glyph-geometry', detailAr: 'عنوان العنصر' };
   }
@@ -1689,6 +1767,320 @@ export function drawBrowserPreview(
       const cta = entry?.ctaAr || item.title;
       textAt(ctx, cta, w / 2, h * 0.84,
         `700 ${Math.max(14, Math.round(h * 0.09))}px Cairo, sans-serif`, '#ffffff');
+      return DONE56;
+    }
+    if (kind.endsWith('63')) {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#1e293b'); grad.addColorStop(1, '#0f172a');
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+      if (kind === 'sfx63') {
+        const pcm = synthSfxPcm63(ref, 8000);
+        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+        ctx.beginPath();
+        const step = Math.max(1, Math.floor(pcm.length / w));
+        for (let x = 0; x < w; x++) {
+          const v = pcm[Math.min(pcm.length - 1, x * step)] ?? 0;
+          const y = h * 0.44 + v * h * 0.34;
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(56,189,248,0.25)';
+        ctx.fillRect(0, 0, w * p, h * 0.8);
+      } else if (kind === 'photo63') {
+        const layout = photoShowLayout63(ref as never, 6, p, 1);
+        const colors = ['#2563eb', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#06b6d4'];
+        for (const [i, l] of layout.map((x, i) => [i, x] as const)
+          .sort((a, b) => a[1].z - b[1].z)) {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0.1, l.opacity);
+          ctx.translate(w / 2 + l.x * w, h * 0.44 + l.y * h);
+          ctx.rotate(l.rotationDeg * Math.PI / 180);
+          ctx.fillStyle = colors[i % colors.length]!;
+          const bw = w * 0.3 * l.scale; const bh = h * 0.52 * l.scale;
+          ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
+          ctx.fillStyle = 'rgba(255,255,255,0.85)';
+          ctx.beginPath();
+          ctx.arc(-bw * 0.28, -bh * 0.24, Math.max(3, bw * 0.09), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      } else if (kind === 'geo63') {
+        const pts = geoShapePoints63(ref);
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        pts.forEach((pt, i) => {
+          const x = w / 2 + (pt.x - 0.5) * h * 0.72;
+          const y = h * 0.44 + (pt.y - 0.5) * h * 0.72;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.closePath(); ctx.fill();
+      } else if (kind === 'animation63') {
+        const st = evaluateTextAnim63(ref as never, p, p * 2);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.05, st.opacity);
+        ctx.translate(w / 2 + st.dxFrac * w, h * 0.44 + st.dyFrac * h);
+        ctx.rotate(st.rotationDeg * Math.PI / 180);
+        ctx.scale(st.scale * st.scaleX, st.scale * st.scaleY);
+        ctx.font = `800 ${Math.round(h * 0.2)}px Cairo, sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = st.colorCycle ? '#f59e0b' : '#ffffff';
+        ctx.fillText('نص متحرك', 0, 0);
+        ctx.restore();
+        // Word/char/clip state drawn as boxes so each animation differs.
+        const words = 4;
+        const shownWords = st.wordReveal !== null
+          ? Math.max(1, Math.ceil(words * st.wordReveal)) : words;
+        const wordColors = ['#f59e0b', '#38bdf8', '#34d399', '#f472b6'];
+        for (let i = 0; i < shownWords; i++) {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0.15, st.opacity);
+          ctx.fillStyle = st.colorCycle ? wordColors[i % 4]! : '#475569';
+          const bw = w * 0.16;
+          const x = w * 0.14 + i * (bw + w * 0.03)
+            + st.dxFrac * w + (st.skewXDeg * i * 1.5);
+          const y = h * 0.66 + st.dyFrac * h
+            + Math.sin(p * Math.PI * 2 + i * 1.3) * (st.glow > 0 ? 4 : 1);
+          ctx.translate(x + bw / 2, y);
+          ctx.rotate(st.rotationDeg * Math.PI / 180 * (0.3 + i * 0.2));
+          ctx.scale(st.scaleX, st.scaleY);
+          ctx.fillRect(-bw / 2, -h * 0.045, bw, h * 0.09);
+          ctx.restore();
+        }
+        if (st.charReveal !== null) {
+          const chars = Math.max(1, Math.round(10 * st.charReveal));
+          ctx.fillStyle = '#38bdf8';
+          for (let i = 0; i < chars; i++) {
+            ctx.fillRect(w * 0.14 + i * w * 0.07, h * 0.2, w * 0.045, h * 0.07);
+          }
+        }
+        if (st.clipFrac !== null) {
+          ctx.fillStyle = 'rgba(245,158,11,0.5)';
+          ctx.fillRect(w * 0.1, h * 0.3, w * 0.8 * st.clipFrac, h * 0.05);
+        }
+        if (st.blurPx > 0.5) {
+          ctx.globalAlpha = 0.3;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(w * 0.2 - st.blurPx, h * 0.38, w * 0.6, h * 0.1);
+          ctx.globalAlpha = 1;
+        }
+      } else if (kind === 'social63') {
+        const color = (data?.color as string) ?? '#2563eb';
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.arc(w / 2, h * 0.42, h * 0.27, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = color; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(w / 2, h * 0.42, h * 0.33, p * Math.PI, p * Math.PI + Math.PI * 1.4); ctx.stroke();
+        ctx.font = `${Math.round(h * 0.34)}px sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText((data?.glyph as string) ?? '★', w / 2, h * 0.42);
+      } else if (kind === 'motion63') {
+        const m = defaultMotion63(ref as never);
+        ctx.fillStyle = m.backgroundColor;
+        ctx.globalAlpha = m.backgroundOpacity;
+        ctx.fillRect(w * 0.06, h * 0.12, w * 0.88, h * 0.62);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = m.color; ctx.fillStyle = m.color; ctx.lineWidth = 3;
+        if (ref === 'ticker') {
+          ctx.fillRect(w * 0.06, h * 0.52, w * 0.24, h * 0.22);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `700 ${Math.round(h * 0.11)}px Cairo, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(m.title, w * 0.18, h * 0.67);
+          ctx.fillStyle = m.textColor;
+          const off = ((p * w * 0.9) % (w * 0.6));
+          ctx.fillText(m.text.slice(0, 18), w * 0.95 - off, h * 0.67);
+        } else if (ref === 'gauge') {
+          ctx.beginPath();
+          ctx.arc(w / 2, h * 0.62, h * 0.3, Math.PI, Math.PI * 2);
+          ctx.stroke();
+          const a = Math.PI + (m.value / 100) * Math.PI * (0.4 + 0.6 * p);
+          ctx.beginPath(); ctx.moveTo(w / 2, h * 0.62);
+          ctx.lineTo(w / 2 + Math.cos(a) * h * 0.26, h * 0.62 + Math.sin(a) * h * 0.26);
+          ctx.stroke();
+          ctx.fillStyle = m.textColor;
+          ctx.font = `800 ${Math.round(h * 0.16)}px Cairo, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(String(Math.round(m.value * p)), w / 2, h * 0.72);
+        } else if (ref === 'ecg') {
+          ctx.beginPath();
+          for (let x = 0; x <= w * 0.8; x += 4) {
+            const t = x / (w * 0.8) * 4 + p * 2;
+            const beat = Math.exp(-Math.pow((t % 1) - 0.5, 2) * 90) * h * 0.3
+              - Math.exp(-Math.pow((t % 1) - 0.62, 2) * 160) * h * 0.12;
+            const y = h * 0.46 - beat;
+            if (x === 0) ctx.moveTo(w * 0.1 + x, y); else ctx.lineTo(w * 0.1 + x, y);
+          }
+          ctx.stroke();
+          ctx.fillStyle = m.textColor;
+          ctx.font = `800 ${Math.round(h * 0.13)}px Cairo, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(`${m.value} BPM`, w / 2, h * 0.72);
+        } else if (ref === 'highlight') {
+          const pulse = 0.5 + 0.5 * Math.sin(p * Math.PI * 4);
+          ctx.globalAlpha = 0.45 + 0.55 * pulse;
+          ctx.strokeRect(w * 0.22, h * 0.18, w * 0.56, h * 0.5);
+          ctx.globalAlpha = 1;
+          for (const [cx, cy] of [[0.22, 0.18], [0.78, 0.18], [0.22, 0.68], [0.78, 0.68]] as const) {
+            ctx.fillRect(w * cx - 4, h * cy - 4, 8, 8);
+          }
+        } else if (ref === 'map-pin') {
+          ctx.beginPath();
+          ctx.arc(w / 2, h * 0.36, h * 0.16, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(w / 2 - h * 0.11, h * 0.44);
+          ctx.lineTo(w / 2 + h * 0.11, h * 0.44);
+          ctx.lineTo(w / 2, h * 0.72); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath(); ctx.arc(w / 2, h * 0.36, h * 0.07, 0, Math.PI * 2); ctx.fill();
+        } else if (ref === 'map-radar') {
+          for (let r = 1; r <= 3; r++) {
+            ctx.globalAlpha = 0.35 + r * 0.18;
+            ctx.beginPath(); ctx.arc(w / 2, h * 0.44, h * 0.11 * r, 0, Math.PI * 2); ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+          const a = p * Math.PI * 2;
+          ctx.beginPath(); ctx.moveTo(w / 2, h * 0.44);
+          ctx.lineTo(w / 2 + Math.cos(a) * h * 0.33, h * 0.44 + Math.sin(a) * h * 0.33);
+          ctx.stroke();
+          ctx.fillRect(w / 2 + h * 0.16, h * 0.3, 6, 6);
+        } else { // map-arrow
+          ctx.save();
+          ctx.translate(w / 2, h * 0.44);
+          ctx.rotate((m.angleDeg + p * 20) * Math.PI / 180);
+          ctx.beginPath();
+          ctx.moveTo(h * 0.3, 0); ctx.lineTo(-h * 0.1, -h * 0.16);
+          ctx.lineTo(-h * 0.02, 0); ctx.lineTo(-h * 0.1, h * 0.16);
+          ctx.closePath(); ctx.fill();
+          ctx.restore();
+        }
+      } else if (kind === 'vfx63') {
+        const color = (data?.color as string) ?? '#f59e0b';
+        ctx.fillStyle = color; ctx.strokeStyle = color;
+        let seed = 0;
+        for (const ch of ref) seed = (seed * 31 + ch.charCodeAt(0)) % 997;
+        for (let i = 0; i < 26; i++) {
+          const rx = ((seed * (i + 7) * 37) % 100) / 100;
+          const ry = ((seed * (i + 3) * 53) % 100) / 100;
+          const rise = ref === 'bubbles' || ref === 'smoke' || ref === 'embers'
+            ? -p * 0.25 : p * 0.2;
+          const x = w * (0.08 + rx * 0.84);
+          const y = h * (0.1 + ((ry + rise + 1) % 1) * 0.62);
+          const r = 2 + ((i * 7 + seed) % 5);
+          ctx.globalAlpha = 0.35 + 0.65 * ((i % 5) / 4);
+          if (ref === 'sparks' || ref === 'starburst') {
+            ctx.beginPath(); ctx.moveTo(x - r * 2, y); ctx.lineTo(x + r * 2, y);
+            ctx.moveTo(x, y - r * 2); ctx.lineTo(x, y + r * 2); ctx.stroke();
+          } else if (ref === 'petals') {
+            ctx.save(); ctx.translate(x, y); ctx.rotate(p * 3 + i);
+            ctx.fillRect(-r, -r / 2, r * 2, r); ctx.restore();
+          } else {
+            ctx.beginPath(); ctx.arc(x, y, ref === 'smoke' ? r * 2.2 : r, 0, Math.PI * 2);
+            if (ref === 'bubbles') ctx.stroke(); else ctx.fill();
+          }
+        }
+        ctx.globalAlpha = 1;
+      } else if (kind === 'filter63') {
+        const bars: [number, number, number][] = [
+          [220, 60, 50], [240, 170, 40], [60, 180, 90], [50, 120, 220], [150, 80, 200],
+        ];
+        bars.forEach((rgb, i) => {
+          const out = ref === 'blur-fill' ? rgb
+            : applyFilter63Pixel(rgb, ref as never, 1, 120);
+          ctx.fillStyle = `rgb(${out[0] | 0},${out[1] | 0},${out[2] | 0})`;
+          const bw = (w * 0.84) / bars.length;
+          if (ref === 'blur-fill' && (i === 0 || i === bars.length - 1)) {
+            ctx.globalAlpha = 0.35;
+            ctx.fillRect(w * 0.08 + i * bw - 6, h * 0.1, bw + 12, h * 0.66);
+            ctx.globalAlpha = 1;
+          } else {
+            ctx.fillRect(w * 0.08 + i * bw, h * 0.16, bw - 3, h * 0.54);
+          }
+        });
+      } else if (kind === 'transition-out63') {
+        const st = evaluateTransition(
+          { type: ref as never, durationFrames: 45, direction: 'right' }, p, {});
+        ctx.save();
+        ctx.globalAlpha = clamp01(st.outOpacity);
+        ctx.translate(w / 2 + st.outOffsetX * w, h / 2 + st.outOffsetY * h);
+        ctx.rotate((st.outRotationDeg * Math.PI) / 180);
+        ctx.scale(st.outScaleMul * st.outScaleXMul, st.outScaleMul);
+        ctx.translate(-w / 2, -h / 2);
+        drawMotifLayer(ctx, w, h, '#2563eb', 'out');
+        ctx.restore();
+        ctx.save();
+        ctx.globalAlpha = clamp01(st.inOpacity) * 0.55;
+        ctx.translate(w * 0.62, h * 0.58);
+        ctx.scale(0.42, 0.42);
+        ctx.translate(-w / 2, -h / 2);
+        drawMotifLayer(ctx, w, h, '#f59e0b', 'in');
+        ctx.restore();
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(w * 0.34, h * 0.72); ctx.lineTo(w * 0.62, h * 0.72);
+        ctx.lineTo(w * 0.56, h * 0.64); ctx.moveTo(w * 0.62, h * 0.72);
+        ctx.lineTo(w * 0.56, h * 0.8); ctx.stroke();
+        ctx.fillStyle = '#f59e0b';
+        ctx.font = `800 ${Math.round(h * 0.14)}px Cairo, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText('خروج', w / 2, h * 0.24);
+      } else if (kind === 'transition-layer63') {
+        drawMotifLayer(ctx, w, h, '#2563eb', 'in');
+        const st = transitionLayerState63(
+          { type: ref, color: '#ffffff', direction: 'left' }, p);
+        ctx.save();
+        ctx.globalAlpha = clamp01(st.opacity);
+        ctx.fillStyle = ref === 'fade-black' ? '#000000'
+          : ref === 'dip-color' ? '#7c3aed' : '#ffffff';
+        const cover = ref === 'wipe' ? st.clipFrac : 1;
+        ctx.fillRect(0, 0, w * cover, h);
+        ctx.restore();
+        ctx.save();
+        ctx.strokeStyle = '#111827'; ctx.fillStyle = '#111827'; ctx.lineWidth = 3;
+        if (ref === 'flash') {
+          ctx.beginPath();
+          ctx.moveTo(w * 0.54, h * 0.12); ctx.lineTo(w * 0.42, h * 0.46);
+          ctx.lineTo(w * 0.52, h * 0.46); ctx.lineTo(w * 0.44, h * 0.74);
+          ctx.lineTo(w * 0.62, h * 0.38); ctx.lineTo(w * 0.52, h * 0.38);
+          ctx.closePath(); ctx.fill();
+        } else if (ref === 'glitch-cut') {
+          for (let i = 0; i < 6; i++) {
+            ctx.fillRect(w * (0.1 + (i % 3) * 0.22), h * (0.14 + i * 0.11),
+              w * 0.34, h * 0.045);
+          }
+        } else if (ref === 'zoom-blur') {
+          for (let r = 1; r <= 3; r++) {
+            ctx.beginPath();
+            ctx.arc(w / 2, h * 0.44, h * 0.1 * r * st.scale, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        } else if (ref === 'blur-dissolve') {
+          for (let i = 0; i < 14; i++) {
+            ctx.globalAlpha = 0.25 + (i % 4) * 0.16;
+            ctx.beginPath();
+            ctx.arc(w * (0.12 + (i * 0.061) % 0.76), h * (0.16 + (i * 0.047) % 0.56),
+              5 + (i % 4) * 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (ref === 'wipe') {
+          ctx.beginPath();
+          ctx.moveTo(w * st.clipFrac, 0); ctx.lineTo(w * st.clipFrac, h);
+          ctx.stroke();
+        } else if (ref === 'fade-white') {
+          ctx.beginPath(); ctx.arc(w / 2, h * 0.44, h * 0.17, 0, Math.PI * 2); ctx.stroke();
+        } else if (ref === 'fade-black') {
+          ctx.fillRect(w * 0.38, h * 0.26, w * 0.24, h * 0.36);
+        } else { // dip-color
+          ctx.beginPath();
+          ctx.moveTo(w / 2, h * 0.16); ctx.lineTo(w * 0.64, h * 0.44);
+          ctx.lineTo(w / 2, h * 0.72); ctx.lineTo(w * 0.36, h * 0.44);
+          ctx.closePath(); ctx.stroke();
+        }
+        ctx.restore();
+      } else {
+        drawMotifLayer(ctx, w, h, (data?.color as string) ?? '#7c3aed', 'in');
+      }
+      textAt(ctx, item.title, w / 2, h * 0.88,
+        `700 ${Math.max(12, Math.round(h * 0.08))}px Cairo, sans-serif`, '#ffffff');
       return DONE56;
     }
     label(ctx, item.title, w, h);
