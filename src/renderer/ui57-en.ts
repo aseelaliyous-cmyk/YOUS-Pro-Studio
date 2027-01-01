@@ -3742,4 +3742,5 @@ export const EN57: Readonly<Record<string, string>> = {
   "نوع طبقة الانتقال": "Transition layer type",
   "وميض": "Flash",
   "يُقاس دوران القالب بمطابقة الزوايا؛ فعّل «ربط دوران التتبع» ليتبع العنصر دوران الهدف.": "Template rotation is measured by angle matching; enable “Link tracking rotation” so the element follows the target's rotation.",
+  "استعادة الميزات": "Feature restore",
 };
