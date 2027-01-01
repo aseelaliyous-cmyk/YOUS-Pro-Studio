@@ -643,7 +643,11 @@ function registerIpc(): void {
           ? `golden56-4k.${request.format}`
           : prioritiesName
             ? `priorities-${prioritiesName[1]}.${request.format}`
-            : `export.${request.format}`);
+            : safeName.startsWith('studio-promo')
+              ? `studio-promo-preview.${request.format}`
+              : safeName.startsWith('studio-gallery')
+                ? `studio-gallery-preview.${request.format}`
+                : `export.${request.format}`);
     } else {
       const picked = await dialog.showSaveDialog(mainWindow!, {
         title: 'وجهة التصدير',
@@ -1942,6 +1946,47 @@ async function runSmoke(win: BrowserWindow): Promise<void> {
     }
 
 
+    if (process.env.YOUS_STUDIO_DIR) {
+      // Studio Promo template: staged moving-video + still-image
+      // fixtures -> renderer stage -> real MP4 preview export.
+      const dirStudio = process.env.YOUS_STUDIO_DIR;
+      await fs.mkdir(dirStudio, { recursive: true });
+      const videoFile = path.join(dirStudio, 'studio-fixture-video.mp4');
+      const genV = spawnSync(ffmpegPath(), [
+        '-y', '-f', 'lavfi',
+        '-i', 'gradients=s=640x360:r=30:d=6:c0=0x1d4ed8:c1=0x0ea5e9:c2=0x164e63:c3=0x38bdf8:speed=0.02',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6',
+        '-vf', "drawbox=x='mod(t*160\,560)':y=140:w=70:h=70:color=white@0.85:t=fill",
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+        '-shortest', videoFile,
+      ], { encoding: 'utf8' });
+      if (genV.status !== 0) {
+        throw new Error(`studio video fixture failed: ${genV.stderr?.slice(0, 300)}`);
+      }
+      const imageFile = path.join(dirStudio, 'studio-fixture-image.png');
+      const genI = spawnSync(ffmpegPath(), [
+        '-y', '-f', 'lavfi',
+        '-i', 'gradients=s=640x360:c0=0xf59e0b:c1=0x7c2d12:c2=0xfde68a:c3=0x9a3412',
+        '-frames:v', '1', imageFile,
+      ], { encoding: 'utf8' });
+      if (genI.status !== 0) {
+        throw new Error(`studio image fixture failed: ${genI.stderr?.slice(0, 300)}`);
+      }
+      const studioAssets = [];
+      for (const file of [videoFile, imageFile]) {
+        const asset = await inspectMediaFile(file, { ffprobePath: ffprobePath() });
+        studioAssets.push(registry.register(asset));
+      }
+      const reportStudio = await win.webContents.executeJavaScript(
+        `window.__yousTest.stageStudio(${JSON.stringify(studioAssets)})`,
+      ) as Record<string, unknown>;
+      await new Promise((r) => setTimeout(r, 400));
+      const shotStudio = await win.webContents.capturePage();
+      await fs.writeFile(path.join(dirStudio, 'stage-studio.png'), shotStudio.toPNG());
+      console.log(`YOUS_STUDIO ${JSON.stringify({ ...reportStudio, consoleErrors })}`);
+      app.exit(ok && reportStudio.ok === true && consoleErrors.length === 0 ? 0 : 1);
+      return;
+    }
     if (process.env.YOUS_RESTORE63_DIR) {
       const dir63 = process.env.YOUS_RESTORE63_DIR;
       await fs.mkdir(dir63, { recursive: true });

@@ -36,7 +36,7 @@ export interface RenderOptions {
 }
 import { generatedSource, isGeneratedLayer } from './generated.js';
 import { anyMaskAlphaAt, maskAlphaAt, type AnyClipMask } from '../core/mask.js';
-import { applyClipEffects, applyLayerStyleRaster59, defaultClipEffects, enabledEffectIds61, hasCustomEffectOrder61, isActiveLayerStyle59, isIdentityClipEffects, quadHomography, FxFrameCache, clipEffectsCacheKey } from '../core/fx51.js';
+import { applyClipEffects, applyLayerStyleRaster59, defaultClipEffects, enabledEffectIds61, hasCustomEffectOrder61, isActiveLayerStyle59, isIdentityClipEffects, quadHomography, quadCorners, FxFrameCache, clipEffectsCacheKey } from '../core/fx51.js';
 import type { ClipMask } from '../core/model.js';
 import { rasterizeBlurBrush52 } from '../core/gaps52.js';
 import { ByteLruCache52 } from '../core/engine52.js';
@@ -1798,6 +1798,77 @@ export class Compositor {
     }
   }
 
+  /** Perspective warp for Canvas2D (quad corners), matching the
+   *  WebGL2 homography: subdivide into a grid and affine-map each
+   *  triangle with a clip, so preview/export agree on tilted planes. */
+  private drawWarped2d(
+    target: CanvasRenderingContext2D, src: CanvasImageSource,
+    halfW: number, halfH: number,
+    corners: { x: number; y: number }[],
+  ): void {
+    const cols = 18; const rows = 12;
+    const srcW = (src as HTMLCanvasElement).width
+      || (src as HTMLVideoElement).videoWidth || 2;
+    const srcH = (src as HTMLCanvasElement).height
+      || (src as HTMLVideoElement).videoHeight || 2;
+    const pt = (u: number, v: number): [number, number] => {
+      const topX = corners[0]!.x + (corners[1]!.x - corners[0]!.x) * u;
+      const topY = corners[0]!.y + (corners[1]!.y - corners[0]!.y) * u;
+      const botX = corners[3]!.x + (corners[2]!.x - corners[3]!.x) * u;
+      const botY = corners[3]!.y + (corners[2]!.y - corners[3]!.y) * u;
+      return [
+        (topX + (botX - topX) * v - 0.5) * halfW * 2,
+        (topY + (botY - topY) * v - 0.5) * halfH * 2,
+      ];
+    };
+    const tri = (
+      su0: number, sv0: number, su1: number, sv1: number,
+      su2: number, sv2: number,
+    ): void => {
+      const [x0, y0] = pt(su0, sv0);
+      const [x1, y1] = pt(su1, sv1);
+      const [x2, y2] = pt(su2, sv2);
+      const sx0 = su0 * srcW; const sy0 = sv0 * srcH;
+      const sx1 = su1 * srcW; const sy1 = sv1 * srcH;
+      const sx2 = su2 * srcW; const sy2 = sv2 * srcH;
+      const den = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
+      if (Math.abs(den) < 1e-9) return;
+      const a = ((x1 - x0) * (sy2 - sy0) - (x2 - x0) * (sy1 - sy0)) / den;
+      const c = ((sx1 - sx0) * (x2 - x0) - (sx2 - sx0) * (x1 - x0)) / den;
+      const b = ((y1 - y0) * (sy2 - sy0) - (y2 - y0) * (sy1 - sy0)) / den;
+      const d = ((sx1 - sx0) * (y2 - y0) - (sx2 - sx0) * (y1 - y0)) / den;
+      // Expand the clip triangle ~1px from its centroid so adjacent
+      // triangles overlap instead of leaving antialiased seams.
+      const gx = (x0 + x1 + x2) / 3; const gy = (y0 + y1 + y2) / 3;
+      const grow = (x: number, y: number): [number, number] => {
+        const dx = x - gx; const dy = y - gy;
+        const len = Math.hypot(dx, dy) || 1;
+        return [x + (dx / len) * 0.7, y + (dy / len) * 0.7];
+      };
+      const [cx0, cy0] = grow(x0, y0);
+      const [cx1, cy1] = grow(x1, y1);
+      const [cx2, cy2] = grow(x2, y2);
+      target.save();
+      target.beginPath();
+      target.moveTo(cx0, cy0); target.lineTo(cx1, cy1);
+      target.lineTo(cx2, cy2);
+      target.closePath();
+      target.clip();
+      target.transform(a, b, c, d,
+        x0 - a * sx0 - c * sy0, y0 - b * sx0 - d * sy0);
+      target.drawImage(src, 0, 0);
+      target.restore();
+    };
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        const u0 = i / cols; const u1 = (i + 1) / cols;
+        const v0 = j / rows; const v1 = (j + 1) / rows;
+        tri(u0, v0, u1, v0, u0, v1);
+        tri(u1, v0, u1, v1, u0, v1);
+      }
+    }
+  }
+
   /** Draw one visual layer onto ctx. Motion-blur samples pass
    *  alphaScale = 1/sampleCount, compositeOverride 'lighter'
    *  (premultiplied accumulation) and applyClip false (the reveal
@@ -1875,8 +1946,15 @@ export class Compositor {
         target.scale(
           (layer.kind === 'shape' && layer.shape.flipX) || layer.restore63?.flipX ? -1 : 1,
           (layer.kind === 'shape' && layer.shape.flipY) || layer.restore63?.flipY ? -1 : 1);
-        target.drawImage(drawSrc as CanvasImageSource,
-          -rect.halfW, -rect.halfH, rect.halfW * 2, rect.halfH * 2);
+        const quad = layer.skewQuad;
+        if (quad && quad.corners.some((c) => Math.abs(c.x) > 0.001
+          || Math.abs(c.y) > 0.001)) {
+          this.drawWarped2d(target, drawSrc as CanvasImageSource,
+            rect.halfW, rect.halfH, quadCorners(quad));
+        } else {
+          target.drawImage(drawSrc as CanvasImageSource,
+            -rect.halfW, -rect.halfH, rect.halfW * 2, rect.halfH * 2);
+        }
       }
       target.restore();
     };

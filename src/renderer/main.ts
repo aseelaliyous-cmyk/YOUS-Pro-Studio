@@ -141,6 +141,10 @@ import {
 import { Features51 } from './features51.js';
 import { TilesUi } from './tilesUi.js';
 import {
+  newStudioSlide, normalizeStudioPromo, studioPromoDuration,
+  type StudioPromo,
+} from '../core/studioPromo.js';
+import {
   defaultTileContentTransform, makeTile as makeTileCore,
   makeTileComposer as makeTileComposerCore,
   mergeTiles as mergeTilesCore, splitTile as splitTileCore,
@@ -2420,6 +2424,172 @@ function restore63Section(clip: Clip): HTMLElement {
   return section;
 }
 
+/** Studio Promo inspector: slides, media, titles, look and camera. */
+function studioPromoSection(clip: Clip): HTMLElement | null {
+  if (!clip.studioPromo) return null;
+  const promo = normalizeStudioPromo(clip.studioPromo);
+  const section = el('section', 'feature-section');
+  section.setAttribute('aria-label', 'قالب استديو الشرائح');
+  section.append(el('h3', undefined, 'قالب استديو الشرائح'));
+  const grid = el('div', 'field-grid');
+  const patch = (label: string, next: StudioPromo): boolean => {
+    const normalized = normalizeStudioPromo(next);
+    return run(label, (s) => updateClipProps(s, clip.id, {
+      studioPromo: normalized,
+      sourceOut: clip.sourceIn + studioPromoDuration(normalized),
+    }));
+  };
+  const set = (label: string, part: Partial<StudioPromo>): boolean =>
+    patch(label, { ...promo, ...part });
+  const textInput = (
+    label: string, value: string, onValue: (v: string) => boolean,
+  ): HTMLElement => {
+    const wrap = el('div', 'field wide');
+    const input = el('input');
+    input.value = value;
+    input.setAttribute('aria-label', label);
+    input.addEventListener('change', () => {
+      onValue(input.value);
+      window.setTimeout(() => render(), 0);
+    });
+    wrap.append(el('label', undefined, label), input);
+    return wrap;
+  };
+  const modeWrap = el('div', 'field wide');
+  const modeSelect = el('select');
+  modeSelect.setAttribute('aria-label', 'نوع قالب الاستديو');
+  for (const [value, label] of [
+    ['promo', 'برومو: شريحة مائلة واحدة كل مرة'],
+    ['gallery', 'معرض: شرائح مطروحة وكاميرا حرة بينها'],
+  ] as const) {
+    const option = el('option', undefined, label);
+    option.value = value;
+    if (promo.mode === value) option.selected = true;
+    modeSelect.append(option);
+  }
+  modeSelect.addEventListener('change', () => {
+    set('نوع قالب الاستديو', {
+      mode: modeSelect.value === 'gallery' ? 'gallery' : 'promo',
+    });
+    window.setTimeout(() => render(), 0);
+  });
+  modeWrap.append(el('label', undefined, 'نوع القالب'), modeSelect);
+  const pathWrap = el('div', 'field wide');
+  const pathSelect = el('select');
+  pathSelect.setAttribute('aria-label', 'مسار كاميرا المعرض');
+  for (const [value, label] of [
+    ['free', 'حر متعرج بين الشرائح'],
+    ['orbit', 'دائري حول الشرائح'],
+    ['wave', 'موجي صاعد وهابط'],
+  ] as const) {
+    const option = el('option', undefined, label);
+    option.value = value;
+    if (promo.pathStyle === value) option.selected = true;
+    pathSelect.append(option);
+  }
+  pathSelect.addEventListener('change', () => {
+    set('مسار كاميرا المعرض', {
+      pathStyle: pathSelect.value as StudioPromo['pathStyle'],
+    });
+    window.setTimeout(() => render(), 0);
+  });
+  pathWrap.append(el('label', undefined, 'مسار الكاميرا (المعرض)'), pathSelect);
+  grid.append(modeWrap, pathWrap);
+  grid.append(
+    numField('عدد الشرائح', promo.slides.length, '1', (v) => {
+      const count = Math.max(1, Math.min(12, Math.round(v)));
+      const slides = [...promo.slides];
+      while (slides.length < count) slides.push(newStudioSlide());
+      return set('عدد شرائح الاستديو', { slides: slides.slice(0, count) });
+    }),
+    numField('مدة الشريحة (ثانية)', promo.slideDurationFrames / fps(), '0.5',
+      (v) => set('مدة شريحة الاستديو', {
+        slideDurationFrames: Math.round(v * fps()),
+      })),
+    numField('مدة الانتقال (ثانية)', promo.transitionFrames / fps(), '0.1',
+      (v) => set('انتقال الاستديو', {
+        transitionFrames: Math.round(v * fps()),
+      })),
+    numField('قوة الميلان', promo.tilt, '0.1',
+      (v) => set('ميلان الاستديو', { tilt: v })),
+    numField('سرعة الكاميرا', promo.cameraSpeed, '0.1',
+      (v) => set('كاميرا الاستديو', { cameraSpeed: v })),
+    numField('تباعد الشرائح (المعرض)', promo.spacing, '0.1',
+      (v) => set('تباعد شرائح المعرض', { spacing: v })),
+    numField('أعمدة شبكة البلاطات', promo.gridCols, '1',
+      (v) => set('شبكة الاستديو', { gridCols: Math.round(v) })),
+    numField('صفوف شبكة البلاطات', promo.gridRows, '1',
+      (v) => set('شبكة الاستديو', { gridRows: Math.round(v) })),
+    colorField('لون الخلفية', promo.bgColor,
+      (v) => set('خلفية الاستديو', { bgColor: v })),
+    colorField('لون الخلفية الثاني', promo.bgColor2,
+      (v) => set('خلفية الاستديو', { bgColor2: v })),
+    colorField('لون العناوين', promo.inkColor,
+      (v) => set('عناوين الاستديو', { inkColor: v })),
+    colorField('لون التمييز', promo.accentColor,
+      (v) => set('تمييز الاستديو', { accentColor: v })),
+    checkField('شريحة خاتمة بشعار', promo.showOutro,
+      (v) => set('خاتمة الاستديو', { showOutro: v })),
+  );
+  if (promo.showOutro) {
+    grid.append(
+      numField('مدة الخاتمة (ثانية)', promo.outroDurationFrames / fps(), '0.5',
+        (v) => set('مدة خاتمة الاستديو', {
+          outroDurationFrames: Math.round(v * fps()),
+        })),
+      textInput('نص الشعار في الخاتمة', promo.outroTitle,
+        (v) => set('شعار الاستديو', { outroTitle: v })),
+      textInput('نص تحت الشعار', promo.outroSubtitle,
+        (v) => set('شعار الاستديو', { outroSubtitle: v })),
+    );
+  }
+  const assignBtn = el('button', 'panel-btn', 'استخدم وسائط المشروع بالترتيب');
+  assignBtn.type = 'button';
+  assignBtn.addEventListener('click', () => {
+    const assets = store.state.project.mediaPool
+      .filter((a) => a.kind !== 'audio' && a.state === 'online');
+    if (!assets.length) {
+      setStatus('استورد فيديو أو صوراً أولاً ثم وزّعها على الشرائح', true);
+      return;
+    }
+    const slides = promo.slides.map((slide, i) => ({
+      ...slide, mediaId: assets[i % assets.length]!.id,
+    }));
+    patch('توزيع وسائط الاستديو', { ...promo, slides });
+    window.setTimeout(() => render(), 0);
+  });
+  grid.append(assignBtn);
+  const assets = store.state.project.mediaPool
+    .filter((a) => a.kind !== 'audio');
+  promo.slides.forEach((slide, i) => {
+    const setSlide = (label: string, part: Partial<typeof slide>): boolean =>
+      patch(label, {
+        ...promo,
+        slides: promo.slides.map((sl, j) => (j === i ? { ...sl, ...part } : sl)),
+      });
+    grid.append(el('div', 'insp-sub', `الشريحة ${i + 1}`));
+    grid.append(
+      textInput(`عنوان الشريحة ${i + 1}`, slide.title,
+        (v) => setSlide('عنوان شريحة', { title: v })),
+      textInput(`العنوان الفرعي ${i + 1}`, slide.subtitle,
+        (v) => setSlide('عنوان فرعي شريحة', { subtitle: v })),
+      selectField(`وسيط الشريحة ${i + 1}`, slide.mediaId ?? '',
+        [['', 'بديل مولّد (بدون وسيط)'],
+          ...assets.map((a): [string, string] => [a.id, a.name])],
+        (v) => setSlide('وسيط شريحة', { mediaId: v || undefined })),
+      numField(`بداية الوسيط ${i + 1} (ثانية)`,
+        slide.sourceInFrames / fps(), '0.5',
+        (v) => setSlide('بداية وسيط شريحة', {
+          sourceInFrames: Math.round(v * fps()),
+        })),
+      checkField(`كتم صوت الشريحة ${i + 1}`, slide.muted,
+        (v) => setSlide('صوت شريحة', { muted: v })),
+    );
+  });
+  section.append(grid);
+  return section;
+}
+
 function clipFeatureSection(clip: Clip, localFrame: number): HTMLElement {
   const section = el('section', 'feature-section');
   section.setAttribute('aria-label', 'التفعيل والقناع والتلاشي والتجميد');
@@ -4011,6 +4181,8 @@ function renderInspector(): void {
     }));
     body.append(clipFeatureSection(clip, localFrame));
     body.append(restore63Section(clip));
+    const studioSection = studioPromoSection(clip);
+    if (studioSection) body.append(studioSection);
     body.append(features51.inspectorSection(clip));
     const tilesSection = tilesUi.inspectorSection(clip);
     if (tilesSection) body.append(tilesSection);
@@ -9799,6 +9971,189 @@ if (new URLSearchParams(window.location.search).has('smoke')) {
      *  tile controls, Canvas2D vs WebGL2 (SwiftShader here) tile diff,
      *  16/25-tile frame times with tile cache off/on, circular handles,
      *  and real 2K/4K + multi-tile-audio exports probed by main. */
+
+    /** Studio Promo verification (smoke only, YOUS_STUDIO_DIR): apply
+     *  the template through the library path, assign a real moving
+     *  video to slide 1 and a still image to slide 2, retitle, then
+     *  export a real MP4 preview (probed by main). */
+    async stageStudio(
+      assets: MediaAsset[],
+    ): Promise<Record<string, unknown>> {
+      const out: Record<string, unknown> = {};
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      document.querySelectorAll('.modal51-backdrop').forEach((n) => n.remove());
+      document.querySelectorAll('[class*="tour"], [class*="onboarding"], .chapters-overlay')
+        .forEach((n) => { if (n instanceof HTMLElement) n.remove(); });
+      const project = makeProject('studio-promo');
+      const sequence = project.sequences[0]!;
+      sequence.width = 1280; sequence.height = 720;
+      sequence.fps = { num: 30, den: 1 };
+      project.mediaPool.push(...assets);
+      store.load({ project, session: makeSession(project) });
+      selectedAssetId = null;
+      render();
+      await wait(150);
+      const item = features52.browserItemById59('studio:promo');
+      out.itemFound = Boolean(item);
+      out.applied = item
+        ? features52.applyBrowserItemAtDrop59(item, 0, undefined, undefined)
+        : false;
+      render();
+      await wait(150);
+      const clip = seq().tracks.flatMap((t) => t.clips)
+        .find((c) => c.studioPromo);
+      out.clipFound = Boolean(clip);
+      if (!clip?.studioPromo) { out.ok = false; return out; }
+      const video = assets.find((a) => a.kind === 'video');
+      const image = assets.find((a) => a.kind === 'image');
+      const promo = normalizeStudioPromo(clip.studioPromo);
+      promo.slideDurationFrames = 45;
+      promo.transitionFrames = 12;
+      promo.outroDurationFrames = 45;
+      promo.slides = promo.slides.slice(0, 4);
+      if (video) {
+        promo.slides[0]!.mediaId = video.id;
+        promo.slides[0]!.muted = false;
+        promo.slides[0]!.title = 'VIDEO PROMO';
+      }
+      if (image) {
+        promo.slides[1]!.mediaId = image.id;
+        promo.slides[1]!.title = 'TRENDING';
+      }
+      promo.slides[2]!.title = 'عرض الاستديو';
+      promo.slides[2]!.subtitle = 'شرائح متحركة';
+      const patched = run('تجهيز معاينة الاستديو', (st) =>
+        updateClipProps(st, clip.id, {
+          studioPromo: promo,
+          sourceOut: clip.sourceIn + studioPromoDuration(promo),
+        }));
+      out.patched = patched;
+      render();
+      await wait(200);
+      const scene1 = evaluateScene(store.state.project, seq().id, 22);
+      out.slide1Parts = scene1.layers.map((l) => l.studio?.part)
+        .filter(Boolean);
+      out.slide1Video = scene1.layers.some(
+        (l) => l.kind === 'media' && l.assetKind === 'video'
+          && Boolean(l.skewQuad));
+      const scene2 = evaluateScene(store.state.project, seq().id, 45 + 22);
+      out.slide2Image = scene2.layers.some(
+        (l) => l.kind === 'media' && l.assetKind === 'image');
+      const segments = collectAudioSegments(
+        store.state.project, seq().id, 0, studioPromoDuration(promo));
+      out.audioSegments = segments.length;
+      // Undo/redo round-trip on the patch.
+      executeCommand('edit.undo');
+      const undone = seq().tracks.flatMap((t) => t.clips)
+        .find((c) => c.studioPromo)?.studioPromo?.slides.length;
+      executeCommand('edit.redo');
+      const redone = seq().tracks.flatMap((t) => t.clips)
+        .find((c) => c.studioPromo)?.studioPromo?.slides.length;
+      out.undoRedo = undone === 7 && redone === 4;
+      // Inspector section present for the selected template clip.
+      store.load({
+        project: store.state.project,
+        session: { ...store.state.session, selection: [clip.id] },
+      });
+      render();
+      await wait(200);
+      out.inspector = document.body.textContent
+        ?.includes('قالب استديو الشرائح') ?? false;
+      setPlayhead(22);
+      render();
+      await wait(250);
+      ui.exportFormat.value = 'mp4';
+      ui.exportAudio.checked = true;
+      exportWarningsConfirmed = true;
+      await queueExport();
+      let jobState = 'none';
+      for (let i = 0; i < 180; i++) {
+        await wait(1000);
+        const jobs = yous ? await yous.listExports() : [];
+        const job = jobs[jobs.length - 1];
+        jobState = job?.state ?? 'none';
+        if (jobState === 'done' || jobState === 'failed'
+          || jobState === 'canceled') {
+          out.exportSummary = job?.summary ?? null;
+          out.exportError = job?.error ?? null;
+          break;
+        }
+      }
+      out.exportState = jobState;
+      // Second template: 3D gallery with free camera fly-through.
+      const gProject = makeProject('studio-gallery');
+      const gSeq = gProject.sequences[0]!;
+      gSeq.width = 1280; gSeq.height = 720;
+      gSeq.fps = { num: 30, den: 1 };
+      gProject.mediaPool.push(...assets);
+      store.load({ project: gProject, session: makeSession(gProject) });
+      selectedAssetId = null;
+      render();
+      await wait(150);
+      const gItem = features52.browserItemById59('studio:gallery');
+      out.galleryItemFound = Boolean(gItem);
+      out.galleryApplied = gItem
+        ? features52.applyBrowserItemAtDrop59(gItem, 0, undefined, undefined)
+        : false;
+      render();
+      await wait(150);
+      const gClip = seq().tracks.flatMap((t) => t.clips)
+        .find((c) => c.studioPromo);
+      if (gClip?.studioPromo) {
+        const gPromo = normalizeStudioPromo(gClip.studioPromo);
+        gPromo.slideDurationFrames = 45;
+        gPromo.outroDurationFrames = 45;
+        gPromo.slides = gPromo.slides.slice(0, 4);
+        if (video) {
+          gPromo.slides[0]!.mediaId = video.id;
+          gPromo.slides[0]!.muted = false;
+        }
+        if (image) gPromo.slides[1]!.mediaId = image.id;
+        out.galleryPatched = run('تجهيز معاينة المعرض', (st) =>
+          updateClipProps(st, gClip.id, {
+            studioPromo: gPromo,
+            sourceOut: gClip.sourceIn + studioPromoDuration(gPromo),
+          }));
+        const gScene = evaluateScene(store.state.project, seq().id, 67);
+        out.galleryPlanes = gScene.layers
+          .filter((l) => l.kind === 'media').length;
+        out.galleryMode = gPromo.mode;
+      }
+      render();
+      await wait(200);
+      setPlayhead(67);
+      render();
+      await wait(250);
+      ui.exportFormat.value = 'mp4';
+      ui.exportAudio.checked = true;
+      exportWarningsConfirmed = true;
+      await queueExport();
+      let gJobState = 'none';
+      for (let i = 0; i < 180; i++) {
+        await wait(1000);
+        const jobs = yous ? await yous.listExports() : [];
+        const job = jobs[jobs.length - 1];
+        gJobState = job?.state ?? 'none';
+        if (gJobState === 'done' || gJobState === 'failed'
+          || gJobState === 'canceled') {
+          out.galleryExportSummary = job?.summary ?? null;
+          out.galleryExportError = job?.error ?? null;
+          break;
+        }
+      }
+      out.galleryExportState = gJobState;
+      setPlayhead(67);
+      render();
+      await wait(300);
+      out.ok = Boolean(out.itemFound && out.applied && out.clipFound
+        && out.patched && out.slide1Video && out.slide2Image
+        && out.undoRedo && jobState === 'done'
+        && out.galleryItemFound && out.galleryApplied
+        && out.galleryPatched && out.galleryMode === 'gallery'
+        && Number(out.galleryPlanes) >= 2
+        && out.galleryExportState === 'done');
+      return out;
+    },
 
     /** Restore-63 verification (smoke only, YOUS_RESTORE63_DIR): apply one
      *  item of every restored category through the real library-drop path,

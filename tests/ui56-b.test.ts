@@ -276,9 +276,9 @@ function signature(item: BrowserItem): string {
   return createHash('sha1').update(JSON.stringify(ops)).digest('hex');
 }
 
-test('preview audit: all 612 items classify to a real preview source', () => {
+test('preview audit: all 614 items classify to a real preview source', () => {
   const catalog = buildBrowserCatalog();
-  assert.equal(catalog.length, 612);
+  assert.equal(catalog.length, 614);
   const expected: Record<string, string> = {
     effect: 'effect-simulation', transition: 'scene-evaluator',
     template: 'element-layout', cinematic: 'grade-sample',
@@ -296,6 +296,7 @@ test('preview audit: all 612 items classify to a real preview source', () => {
       const want = item.payload.kind === 'geo63' ? 'glyph-geometry'
         : item.payload.kind === 'social63' ? 'glyph-geometry'
         : item.payload.kind === 'filter63' ? 'effect-simulation'
+        : item.payload.kind === 'studio-promo' ? 'scene-evaluator'
         : expected[cat.id];
       assert.equal(source, want, `${item.id} source`);
       assert.ok(detailAr.length > 5, `${item.id} detail`);
@@ -523,7 +524,7 @@ test('visual browser: debounced search, facet chips, source filter, no-op skip',
   });
   browser.render();
   const grid = (): FakeElement => root.querySelector('.ui54-browser-grid')!;
-  assert.equal(grid().children.length, 612);
+  assert.equal(grid().children.length, 614);
   // Source filter select exists and narrows to Word_Shapes_2.
   const sourceSelect = root.querySelectorAll('select')
     .find((s) => s.classList.contains('ui56-browser-source'))!;
@@ -538,14 +539,14 @@ test('visual browser: debounced search, facet chips, source filter, no-op skip',
     .find((s) => s.classList.contains('ui56-browser-source'))!;
   source2.value = 'all';
   source2.dispatchEvent({ type: 'change' });
-  assert.equal(grid().children.length, 612);
+  assert.equal(grid().children.length, 614);
   // Debounced search: typing does not rebuild instantly, then applies.
   const search = root.querySelectorAll('input')[0]!;
   search.value = 'نيون';
   search.dispatchEvent({ type: 'input' });
-  assert.equal(grid().children.length, 612, 'debounce holds the grid');
+  assert.equal(grid().children.length, 614, 'debounce holds the grid');
   await sleep(180);
-  assert.ok(grid().children.length < 612 && grid().children.length >= 1,
+  assert.ok(grid().children.length < 614 && grid().children.length >= 1,
     'search applied after debounce');
   // Chip counts now reflect the search (facet counts), not catalog totals.
   const chips = root.querySelector('.ui54-browser-chips')!;

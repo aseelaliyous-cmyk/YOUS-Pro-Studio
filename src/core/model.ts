@@ -22,6 +22,8 @@ import type { BlurBrushMask52, VectorShape52 } from './gaps52.js';
 import type { MotionBlurSettings61 } from './motion61.js';
 import type { TileComposer } from './tiles.js';
 import type { Restore63Clip } from './restore63.js';
+import type { StudioPromo } from './studioPromo.js';
+export type { StudioPromo, StudioSlide } from './studioPromo.js';
 export type { Restore63Clip } from './restore63.js';
 
 export type { MotionBlurSettings61 } from './motion61.js';
@@ -383,6 +385,9 @@ export interface Clip {
   tileComposer?: TileComposer;
   /** Restore-63 restored 4.4.5 features (optional; old projects unchanged). */
   restore63?: Restore63Clip;
+  /** Studio Promo template (kind 'motion'): blueprint slides expanded
+   *  by scene evaluation. Optional; schema stays v8. */
+  studioPromo?: StudioPromo;
 }
 
 export interface Track {

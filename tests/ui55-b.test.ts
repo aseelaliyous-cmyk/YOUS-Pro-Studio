@@ -324,7 +324,7 @@ test('hover drawing really changes with progress for transitions and effects', (
 // ------------------------------------------------------------- browser filters
 test('browser filters: category + favorites + recent + sort combine for real', () => {
   const catalog = buildBrowserCatalog();
-  assert.equal(catalog.length, 612);
+  assert.equal(catalog.length, 614);
   const tpl = catalog.filter((it) => it.category === 'template');
   const favs = new Set([tpl[0]!.id, tpl[1]!.id]);
   const recentIds = [tpl[1]!.id, tpl[0]!.id, catalog[0]!.id];
@@ -390,7 +390,7 @@ test('chunked rendering: first chunk bounded, advance reaches the total', () => 
   assert.equal(chunk.advance(), 473);
 });
 
-test('visual browser progressively renders 612 cards and records recents on apply', () => {
+test('visual browser progressively renders 614 cards and records recents on apply', () => {
   const g = globalThis as Record<string, unknown>;
   const observers: { cb: (e: unknown[]) => void; targets: FakeElement[] }[] = [];
   class FakeIO {
@@ -414,17 +414,17 @@ test('visual browser progressively renders 612 cards and records recents on appl
     });
     browser.render();
     const grid = root.querySelector('.ui54-browser-grid')!;
-    assert.ok(grid.children.length < 612,
-      `first chunk ${grid.children.length} < 612`);
+    assert.ok(grid.children.length < 614,
+      `first chunk ${grid.children.length} < 614`);
     assert.ok(grid.children.length >= 36);
     assert.ok(buttonByText(root, 'عرض المزيد'), 'show-more fallback exists');
     // 5.8 virtualization: advancing keeps DOM bounded (two chunks max)
-    // while the window reaches the end of the 612-item catalog.
+    // while the window reaches the end of the 614-item catalog.
     let guard = 0;
-    while (browser.windowRange58.end < 612 && guard++ < 50) browser.advanceChunk();
-    assert.equal(browser.windowRange58.end, 612);
+    while (browser.windowRange58.end < 614 && guard++ < 50) browser.advanceChunk();
+    assert.equal(browser.windowRange58.end, 614);
     assert.ok(grid.children.length <= 121,
-      `bounded DOM window: ${grid.children.length} nodes for 612 items`);
+      `bounded DOM window: ${grid.children.length} nodes for 614 items`);
     assert.equal(buttonByText(root, 'عرض المزيد'), undefined);
     // Scrolling back up restores earlier cards.
     guard = 0;

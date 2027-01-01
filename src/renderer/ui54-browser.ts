@@ -122,6 +122,14 @@ export function buildBrowserCatalog(): BrowserItem[] {
     out.push(item(`tr52:${e.id}`, 'transition', e.nameAr, e.description,
       `${e.nameAr} ${e.keywords.join(' ')}`, { kind: 'transition52', ref: e.id }));
   }
+  out.push(item('studio:promo', 'template', 'قالب استديو الشرائح',
+    'برومو تقني أنيق: خلفية مخططية فاتحة وشرائح مائلة بمنظور ثلاثي الأبعاد وشبكة بلاطات وكاميرا انسيابية وخاتمة شعار — 7 شرائح قابلة للاستبدال',
+    'استديو شرائح برومو مخطط blueprint studio promo slides قالب عرض',
+    { kind: 'studio-promo', ref: 'promo' }));
+  out.push(item('studio:gallery', 'template', 'قالب معرض شرائح ثلاثي الأبعاد',
+    'شرائح مطروحة في فضاء مفتوح وكاميرا حرة تنساب بينها وتعرضها تدريجياً واحدة تلو الأخرى — فيديو أو صورة لكل شريحة',
+    'معرض شرائح ثلاثي الأبعاد كاميرا حرة gallery 3d slides flythrough قالب عرض',
+    { kind: 'studio-promo', ref: 'gallery' }));
   for (const t of TEMPLATES_52) {
     out.push(item(`tpl52:${t.id}`, 'template', t.name,
       `${t.category} · ${t.description}`, `${t.name} ${t.category} ${t.keywords.join(' ')}`,
@@ -424,6 +432,8 @@ export function browserPreviewSource56(
       return { source: 'scene-evaluator', detailAr: 'evaluateTransition52: قناع (خلايا/مضلع/دائرة) وإزاحة وانحراف لوني' };
     case 'template52':
       return { source: 'element-layout', detailAr: 'عناصر القالب الحقيقية بمواضعها وتوقيتها وحركات دخولها' };
+    case 'studio-promo':
+      return { source: 'scene-evaluator', detailAr: 'هندسة قالب الاستديو: مخطط فاتح ومستوى مائل بشبكة بلاطات وعنوان' };
     case 'cinematic52':
       return { source: 'grade-sample', detailAr: 'مشهد عينة ثابت مدرّج بدرجة اللون والمؤثرات والليتربوكس الفعلية' };
     case 'background51':
@@ -1185,6 +1195,107 @@ export function drawBrowserPreview(
         ctx.fillRect(Math.round(w * st.mask.coverage) - 1, 0, 2, h);
         ctx.globalAlpha = 1;
       }
+      progressBar56(ctx, w, h, p);
+      return DONE56;
+    }
+    if (kind === 'studio-promo' && ref === 'gallery') {
+      // Miniature gallery: planes laid out receding into open space,
+      // dashed free-camera path weaving between them.
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#eef1ea'); grad.addColorStop(1, '#c9d4ce');
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(29,42,48,0.22)'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(w * 0.7, h * 0.4, h * 0.42, 0, Math.PI * 2); ctx.stroke();
+      const drift = Math.sin(p * Math.PI * 2) * w * 0.02;
+      const planes: [number, number, number, string][] = [
+        [0.66, 0.30, 0.34, '#7fb3c8'],
+        [0.42, 0.38, 0.48, '#2e7f8f'],
+        [0.10, 0.30, 0.66, '#173a4d'],
+      ];
+      for (const [fx, fy, fs, color] of planes) {
+        const pw = w * fs; const ph = pw * 9 / 16;
+        const x = w * fx + drift; const y = h * fy;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(x + pw * 0.06, y);
+        ctx.lineTo(x + pw, y + ph * 0.08);
+        ctx.lineTo(x + pw * 0.94, y + ph);
+        ctx.lineTo(x, y + ph * 0.92);
+        ctx.closePath(); ctx.clip();
+        ctx.fillStyle = color; ctx.fillRect(x, y, pw, ph);
+        ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1.2;
+        for (let i = 1; i < 3; i++) {
+          ctx.beginPath();
+          ctx.moveTo(x + pw * i / 3, y); ctx.lineTo(x + pw * i / 3, y + ph);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.moveTo(x, y + ph / 2); ctx.lineTo(x + pw, y + ph / 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.strokeStyle = 'rgba(46,127,143,0.8)';
+      ctx.setLineDash([4, 3]); ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.04, h * 0.92);
+      ctx.bezierCurveTo(w * 0.3, h * 0.7, w * 0.45, h * 0.95, w * 0.68, h * 0.72);
+      ctx.bezierCurveTo(w * 0.82, h * 0.58, w * 0.9, h * 0.66, w * 0.97, h * 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#1d2a30';
+      ctx.font = `800 ${Math.max(9, h * 0.1)}px Tajawal, sans-serif`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText('3D GALLERY', w * 0.06, h * 0.14);
+      progressBar56(ctx, w, h, p);
+      return DONE56;
+    }
+    if (kind === 'studio-promo') {
+      // Miniature of the real template: light blueprint, tilted plane
+      // with white tile grid, title bar + text lines.
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#eef1ea'); grad.addColorStop(1, '#c9d4ce');
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(29,42,48,0.25)'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(w * 0.52, h * 0.44, h * 0.4, 0, Math.PI * 2); ctx.stroke();
+      for (let i = 0; i < 5; i++) {
+        ctx.beginPath();
+        ctx.moveTo(w * (0.08 + i * 0.2), 0); ctx.lineTo(w * (0.08 + i * 0.2), h);
+        ctx.stroke();
+      }
+      const tilt = Math.sin(p * Math.PI * 2) * w * 0.03;
+      const quad: [number, number][] = [
+        [w * 0.24 + tilt, h * 0.16], [w * 0.82 - tilt, h * 0.1],
+        [w * 0.78, h * 0.62], [w * 0.2, h * 0.68],
+      ];
+      ctx.save();
+      ctx.beginPath();
+      quad.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+      ctx.closePath(); ctx.clip();
+      const pg = ctx.createLinearGradient(0, 0, w, h);
+      pg.addColorStop(0, '#2e7f8f'); pg.addColorStop(1, '#173a4d');
+      ctx.fillStyle = pg; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1.5;
+      for (let i = 1; i < 4; i++) {
+        ctx.beginPath();
+        ctx.moveTo(w * 0.2 + (w * 0.6 / 4) * i, 0);
+        ctx.lineTo(w * 0.2 + (w * 0.6 / 4) * i, h); ctx.stroke();
+      }
+      for (let i = 1; i < 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(0, h * 0.1 + (h * 0.58 / 3) * i);
+        ctx.lineTo(w, h * 0.1 + (h * 0.58 / 3) * i); ctx.stroke();
+      }
+      ctx.restore();
+      ctx.fillStyle = '#1d2a30';
+      ctx.fillRect(w * 0.16, h * 0.76, w * 0.012, h * 0.13);
+      ctx.font = `800 ${Math.max(9, h * 0.11)}px Tajawal, sans-serif`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText('VIDEO PROMO', w * 0.2, h * 0.8);
+      ctx.fillStyle = '#2e7f8f';
+      ctx.font = `700 ${Math.max(7, h * 0.06)}px Tajawal, sans-serif`;
+      ctx.fillText('ELEGANT TECH STYLE', w * 0.2, h * 0.9);
       progressBar56(ctx, w, h, p);
       return DONE56;
     }

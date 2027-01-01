@@ -14,6 +14,9 @@ import {
 } from '../core/timeline.js';
 import { applyTemplate } from '../core/templates.js';
 import {
+  defaultStudioPromo, studioPromoDuration,
+} from '../core/studioPromo.js';
+import {
   BACKGROUNDS_52, CINEMATIC_PRESETS_52, PARTICLES_52, TEMPLATES_52,
   TEMPLATE_CATEGORIES_52, TRANSITIONS_52, defaultBackground52,
   defaultParticle52, defaultTransitionParams52, evaluateTransition52,
@@ -320,6 +323,27 @@ export class Features52 {
     const { kind, ref } = item.payload;
     const dur = (sec: number) => Math.max(30, Math.round(sec * this.fps()));
     switch (kind) {
+      case 'studio-promo': {
+        const promo = defaultStudioPromo(this.fps());
+        if (ref === 'gallery') promo.mode = 'gallery';
+        // Fill slides with the project's own video/image assets in
+        // order when available; placeholders otherwise.
+        const assets = host.state().project.mediaPool
+          .filter((a) => a.kind !== 'audio' && a.state === 'online');
+        promo.slides.forEach((slide, i) => {
+          const asset = assets[i % Math.max(1, assets.length)];
+          if (asset) slide.mediaId = asset.id;
+        });
+        return host.run(label, (s) => addElementClip(s, {
+          ...this.placement59(),
+          kind: 'motion',
+          name: promo.mode === 'gallery'
+            ? 'قالب معرض شرائح ثلاثي الأبعاد' : 'قالب استديو الشرائح',
+          sourceIn: 0, sourceOut: studioPromoDuration(promo),
+          motion: { ...defaultMotionStyle('stat') },
+          studioPromo: promo,
+        }).state);
+      }
       case 'template52': return this.applyTemplate52(ref);
       case 'transition52': return this.applyTransition52(ref as never);
       case 'cinematic52': return this.applyCinematic52(ref);

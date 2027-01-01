@@ -13,6 +13,7 @@ import { ByteLruCache52 } from '../core/engine52.js';
 import { textFilterDrawPlan } from '../core/fx51.js';
 import { motion63Raster, transitionLayer63Raster, vfx63Raster } from './generated63.js';
 import { WORD_COLORS63 } from '../core/restore63.js';
+import { studioRaster } from './generatedStudio.js';
 
 const assetUrl = (rel: string): string => new URL(`../assets/${rel}`, import.meta.url).href;
 
@@ -363,6 +364,15 @@ export function backgroundRaster(
  * pool / its shape image is still loading. `scale` = canvas/sequence px.
  */
 export function generatedSource(layer: SceneLayer, scale: number): TexImageSource | null {
+  if (layer.studio) {
+    const st = layer.studio;
+    return cachedRaster(
+      `studio:${st.part}:${scale.toFixed(3)}:${layer.box?.width}x${layer.box?.height}`
+      + `:${st.index}:${Math.round(st.slideProgress * 120)}`
+      + `:${Math.round(st.blueprintProgress * 240)}`
+      + `:${Math.round(st.outroProgress * 120)}:${JSON.stringify(st.promo)}`,
+      () => studioRaster(layer, scale));
+  }
   switch (layer.kind) {
     case 'text': return textRaster(layer, scale);
     case 'shape': {
@@ -400,7 +410,7 @@ export function generatedSource(layer: SceneLayer, scale: number): TexImageSourc
 }
 
 export function isGeneratedLayer(layer: SceneLayer): boolean {
-  return layer.kind === 'text' || layer.kind === 'shape'
+  return Boolean(layer.studio) || layer.kind === 'text' || layer.kind === 'shape'
     || layer.kind === 'background' || layer.kind === 'solid'
     || layer.kind === 'motion' || layer.kind === 'vfx'
     || layer.kind === 'vector' || layer.kind === 'particles';

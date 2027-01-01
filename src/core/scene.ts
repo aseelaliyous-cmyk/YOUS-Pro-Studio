@@ -37,6 +37,7 @@ import {
   type ColorAdjust, type ColorGrade, type DuckingSettings, type MasterAudio,
   type MediaAsset, type MotionBlurSettings61, type Project, type Rational, type Sequence,
   type ShapeStyle, type TextStyle, type Track, type TrackAudio, type Transform,
+  defaultTextStyle,
 } from './model.js';
 import { evaluateAnimation, evaluateTransition } from './effects.js';
 import {
@@ -63,6 +64,11 @@ import {
   evaluateTextAnim63, photoShowLayout63, sfxById63,
   type Restore63Clip, type TextAnim63State,
 } from './restore63.js';
+import {
+  evaluateGallery, evaluateStudioPromo, normalizeStudioPromo,
+  studioPlaneQuad,
+  type StudioLayerPayload,
+} from './studioPromo.js';
 import {
   evaluateTile, tileMotionProgress, tileSourceFrame, tileStyleOf,
   type TileLayerGeometry,
@@ -140,6 +146,8 @@ interface SceneLayerBase {
   tile?: TileLayerGeometry;
   /** Restore-63 payload + evaluated text-animation state. */
   restore63?: Restore63Clip;
+  /** Studio Promo template part (blueprint/grid/placeholder/outro). */
+  studio?: StudioLayerPayload;
   textAnim63State?: TextAnim63State;
 }
 
@@ -925,6 +933,516 @@ function evaluateSceneInternal(
         }
         return;
       }
+      if (clip.studioPromo) {
+        // Studio Promo template: expand into blueprint + tilted media
+        // plane(s) + grid + titles (+ outro), one shared preview/export
+        // path. Transition overlaps the tail of each slide.
+        const promo = normalizeStudioPromo(clip.studioPromo);
+        const st = evaluateStudioPromo(promo, localFrame);
+        const W = current.width; const H = current.height;
+        const fps = fpsValue(current.fps);
+        const clean: Partial<SceneLayerBase> = {
+          mask: undefined, freeMask: undefined, effects: undefined,
+          layerStyle: undefined, blurBrush: undefined, motionBlur: undefined,
+          clipRect: undefined, clipCircle: undefined, clipPolygon: undefined,
+          clipRects: undefined, restore63: undefined,
+          textAnim63State: undefined, tile: undefined,
+        };
+        const payload = (part: StudioLayerPayload['part'], index: number,
+          slideProgress: number): StudioLayerPayload => ({
+          part, promo, index, slideProgress,
+          blueprintProgress: st.blueprintProgress,
+          outroProgress: st.outroProgress,
+        });
+        if (promo.mode === 'gallery') {
+          // Gallery template: many 3D planes laid out in open space,
+          // free camera gliding between them presenting each in turn.
+          const gal = evaluateGallery(promo, localFrame, W / H);
+          const gPayload = (part: StudioLayerPayload['part'],
+            index: number): StudioLayerPayload => ({
+            part, promo, index, slideProgress: 0,
+            blueprintProgress: gal.blueprintProgress,
+            outroProgress: gal.outroProgress,
+          });
+          if (visual && track.kind === 'video') {
+            layers.push({
+              ...base, ...clean, clipId: `${clip.id}:studio-bg`,
+              name: `${clip.name} · مخطط`,
+              box: { width: W, height: H }, kind: 'background',
+              background: {
+                type: 'gradient', color1: promo.bgColor,
+                color2: promo.bgColor2, angle: 135,
+              },
+              studio: gPayload('blueprint', gal.focusIndex),
+              progress: gal.blueprintProgress,
+            });
+            for (const plane of gal.planes) {
+              if (plane.alpha <= 0.003) continue;
+              const slide = promo.slides[plane.index]!;
+              // Each plane gets its own bounding box + centre transform
+              // (like the promo plane) so the warp maps the source
+              // onto the projected quad exactly.
+              const px = plane.corners.map((c) => ({
+                x: c.x * W, y: c.y * H,
+              }));
+              // Nominal 16:9 plane box (media cover-fit stays exact);
+              // quad offsets carry the perspective from the centroid.
+              const edge = (a: { x: number; y: number },
+                b: { x: number; y: number }): number =>
+                Math.hypot(b.x - a.x, b.y - a.y);
+              const boxW = Math.max(8,
+                (edge(px[0]!, px[1]!) + edge(px[3]!, px[2]!)) / 2);
+              const boxH = boxW * 9 / 16;
+              const fullBox = { width: boxW, height: boxH };
+              const centre = {
+                x: px.reduce((acc, c) => acc + c.x, 0) / 4,
+                y: px.reduce((acc, c) => acc + c.y, 0) / 4,
+              };
+              const planeTransform = composeTransform(base.transform, {
+                x: centre.x - W / 2, y: centre.y - H / 2,
+                scale: 1, rotation: 0, anchorX: 0, anchorY: 0,
+              });
+              const baseCorners = [
+                { x: 0, y: 0 }, { x: 1, y: 0 },
+                { x: 1, y: 1 }, { x: 0, y: 1 },
+              ];
+              const quadFor = (dx: number, dy: number) => ({
+                skewXDeg: 0, skewYDeg: 0,
+                corners: px.map((c, i) => ({
+                  x: clamp((c.x + dx * W - centre.x) / boxW + 0.5
+                    - baseCorners[i]!.x, -1, 1),
+                  y: clamp((c.y + dy * H - centre.y) / boxH + 0.5
+                    - baseCorners[i]!.y, -1, 1),
+                })) as [
+                  { x: number; y: number }, { x: number; y: number },
+                  { x: number; y: number }, { x: number; y: number },
+                ],
+              });
+              layers.push({
+                ...base, ...clean,
+                clipId: `${clip.id}:studio-shadow-${plane.index}`,
+                name: `${clip.name} · ظل الشريحة`,
+                transform: planeTransform,
+                opacity: base.opacity * plane.alpha * 0.22,
+                box: fullBox, kind: 'solid', color: '#2c3e46',
+                skewQuad: quadFor(0.010, 0.028),
+                blurPx: Math.max(4, H * 0.018),
+              });
+              const asset = slide.mediaId
+                ? assets.get(slide.mediaId) : undefined;
+              if (slide.mediaId && !asset) {
+                warn(`شريحة الاستديو «${slide.title}» تشير إلى وسيط مفقود — تظهر بديلة`);
+              }
+              const within = clamp(
+                localFrame - plane.index * promo.slideDurationFrames,
+                0, promo.slideDurationFrames * 1.5);
+              const srcFrame = slide.sourceInFrames + within * slide.speed;
+              if (asset && asset.kind !== 'audio') {
+                layers.push({
+                  ...base, ...clean,
+                  clipId: `${clip.id}:studio-media-${plane.index}`,
+                  name: `${clip.name} · ${slide.title}`,
+                  transform: planeTransform,
+                  opacity: base.opacity * plane.alpha,
+                  box: fullBox, kind: 'media', assetId: asset.id,
+                  assetKind: asset.kind, assetState: asset.state,
+                  hasAudio: assetHasAudio(asset),
+                  sourceFrame: srcFrame, sourceTimeSec: srcFrame / fps,
+                  speed: ctx.speed * slide.speed,
+                  skewQuad: quadFor(0, 0),
+                });
+                const w = assetWarning(asset);
+                if (w) warn(w);
+              } else {
+                layers.push({
+                  ...base, ...clean,
+                  clipId: `${clip.id}:studio-media-${plane.index}`,
+                  name: `${clip.name} · ${slide.title}`,
+                  transform: planeTransform,
+                  opacity: base.opacity * plane.alpha,
+                  box: fullBox, kind: 'background',
+                  background: {
+                    type: 'gradient', color1: promo.accentColor,
+                    color2: promo.inkColor, angle: 135,
+                  },
+                  skewQuad: quadFor(0, 0),
+                  studio: gPayload('placeholder', plane.index),
+                  progress: within
+                    / Math.max(1, promo.slideDurationFrames),
+                });
+              }
+              layers.push({
+                ...base, ...clean,
+                clipId: `${clip.id}:studio-grid-${plane.index}`,
+                name: `${clip.name} · شبكة البلاطات`,
+                transform: planeTransform,
+                opacity: base.opacity * plane.alpha,
+                box: fullBox, kind: 'background',
+                background: {
+                  type: 'gradient', color1: '#ffffff',
+                  color2: '#ffffff', angle: 0,
+                },
+                skewQuad: quadFor(0, 0),
+                studio: gPayload('grid', plane.index),
+              });
+            }
+            // Focused slide title, bottom-left on the blueprint.
+            const focusPlane = gal.planes.find(
+              (pl) => pl.index === gal.focusIndex);
+            const focusSlide = promo.slides[gal.focusIndex]!;
+            const titleAlpha = gal.phase === 'slide' && focusPlane
+              ? focusPlane.focus * focusPlane.alpha : 0;
+            if (titleAlpha > 0.003 && focusSlide.title.trim()) {
+              const arabic = /[\u0600-\u06FF]/.test(focusSlide.title);
+              const titleW = W * 0.46;
+              const tx = arabic ? W * 0.42 : W * 0.37;
+              const ty = H * 0.82;
+              layers.push({
+                ...base, ...clean,
+                clipId: `${clip.id}:studio-bar-${gal.focusIndex}`,
+                name: `${clip.name} · شريط العنوان`,
+                transform: composeTransform(base.transform, {
+                  x: tx - titleW / 2 - W * 0.016 - W / 2,
+                  y: ty - H / 2, scale: 1, rotation: 0,
+                  anchorX: 0, anchorY: 0,
+                }),
+                opacity: base.opacity * titleAlpha,
+                box: { width: Math.max(4, W * 0.006), height: H * 0.075 },
+                kind: 'solid', color: promo.inkColor,
+              });
+              layers.push({
+                ...base, ...clean,
+                clipId: `${clip.id}:studio-title-${gal.focusIndex}`,
+                name: `${clip.name} · عنوان`,
+                transform: composeTransform(base.transform, {
+                  x: tx - W / 2, y: ty - H / 2, scale: 1, rotation: 0,
+                  anchorX: 0, anchorY: 0,
+                }),
+                opacity: base.opacity * titleAlpha,
+                box: { width: titleW, height: H * 0.09 },
+                kind: 'text', text: focusSlide.title,
+                textStyle: {
+                  ...defaultTextStyle(),
+                  fontFamily: arabic ? 'Cairo' : 'Tajawal',
+                  fontSize: Math.round(H * 0.052), fontWeight: 800,
+                  color: promo.inkColor,
+                  direction: arabic ? 'rtl' : 'ltr',
+                  align: 'start',
+                  boxWidth: titleW, boxHeight: H * 0.09,
+                  shadowBlur: 0, backgroundOpacity: 0, padding: 0,
+                  letterSpacingEm: arabic ? 0 : 0.04,
+                },
+              });
+              if (focusSlide.subtitle.trim()) {
+                layers.push({
+                  ...base, ...clean,
+                  clipId: `${clip.id}:studio-sub-${gal.focusIndex}`,
+                  name: `${clip.name} · عنوان فرعي`,
+                  transform: composeTransform(base.transform, {
+                    x: tx - W / 2, y: ty + H * 0.055 - H / 2, scale: 1,
+                    rotation: 0, anchorX: 0, anchorY: 0,
+                  }),
+                  opacity: base.opacity * titleAlpha * 0.85,
+                  box: { width: titleW, height: H * 0.045 },
+                  kind: 'text', text: focusSlide.subtitle,
+                  textStyle: {
+                    ...defaultTextStyle(),
+                    fontFamily: arabic ? 'Cairo' : 'Tajawal',
+                    fontSize: Math.round(H * 0.024), fontWeight: 700,
+                    color: promo.accentColor,
+                    direction: arabic ? 'rtl' : 'ltr',
+                    align: 'start',
+                    boxWidth: titleW, boxHeight: H * 0.045,
+                    shadowBlur: 0, backgroundOpacity: 0, padding: 0,
+                    letterSpacingEm: arabic ? 0 : 0.22,
+                  },
+                });
+              }
+            }
+            if (gal.phase === 'outro') {
+              layers.push({
+                ...base, ...clean, clipId: `${clip.id}:studio-outro`,
+                name: `${clip.name} · خاتمة`,
+                box: { width: W, height: H }, kind: 'background',
+                background: {
+                  type: 'gradient', color1: promo.bgColor,
+                  color2: promo.bgColor2, angle: 135,
+                },
+                opacity: base.opacity
+                  * clamp(gal.outroProgress * 2.2, 0, 1),
+                studio: gPayload('outro', gal.focusIndex),
+                progress: gal.outroProgress,
+              });
+            }
+          }
+          // Focused slide audio (muted by default per slide).
+          const gSlide = promo.slides[gal.focusIndex]!;
+          const gAsset = gSlide.mediaId
+            ? assets.get(gSlide.mediaId) : undefined;
+          if (gAsset && gal.phase === 'slide' && !gSlide.muted
+            && !clip.muted && mods.allowTransition && ctx.audioEnabled
+            && (track.kind === 'video' || track.kind === 'audio')
+            && !track.muted && assetHasAudio(gAsset)
+            && (!anySolo || track.audioMix.solo)) {
+            const within = clamp(
+              localFrame - gal.focusIndex * promo.slideDurationFrames,
+              0, promo.slideDurationFrames);
+            const srcFrame = gSlide.sourceInFrames + within * gSlide.speed;
+            audioLayers.push({
+              clipId: `${clip.id}:studio-audio-${gal.focusIndex}`,
+              trackId: track.id, assetId: gAsset.id,
+              assetState: gAsset.state,
+              startFrame: base.startFrame, endFrame: base.endFrame,
+              sourceInSec: gSlide.sourceInFrames / fps,
+              sourceOutSec: (gSlide.sourceInFrames
+                + promo.slideDurationFrames * gSlide.speed) / fps,
+              speed: ctx.speed * gSlide.speed,
+              sourceTimeSec: srcFrame / fps,
+              effectiveSpeed: ctx.speed * gSlide.speed,
+              gainDb: Math.max(-96, ctx.gainDb + animated.audio.gainDb
+                + fadeGainDb(animated.fadeFactor)),
+              pan: clamp(ctx.pan + animated.audio.pan, -1, 1),
+              trackAudio: track.audioMix, reverse: false,
+            });
+          }
+          return;
+        }
+        if (visual && track.kind === 'video') {
+          layers.push({
+            ...base, ...clean, clipId: `${clip.id}:studio-bg`,
+            name: `${clip.name} · مخطط`,
+            box: { width: W, height: H }, kind: 'background',
+            background: {
+              type: 'gradient', color1: promo.bgColor,
+              color2: promo.bgColor2, angle: 135,
+            },
+            studio: payload('blueprint', st.index, st.slideProgress),
+            progress: st.blueprintProgress,
+          });
+          const outroFade = st.phase === 'outro'
+            ? clamp(1 - st.outroProgress * 1.6, 0, 1) : 1;
+          const visibleSlides: {
+            index: number; alpha: number; camera: typeof st.camera;
+            within: number; wipe: number;
+          }[] = [{
+            index: st.index,
+            alpha: (1 - st.transition) * outroFade,
+            camera: st.camera,
+            within: st.phase === 'outro' ? promo.slideDurationFrames - 1
+              : st.slideProgress * promo.slideDurationFrames,
+            wipe: 1,
+          }];
+          if (st.nextIndex !== null && st.nextCamera) {
+            visibleSlides.push({
+              index: st.nextIndex, alpha: st.transition,
+              camera: st.nextCamera,
+              within: st.transition * promo.transitionFrames,
+              wipe: st.transition,
+            });
+          }
+          for (const vs of visibleSlides) {
+            if (vs.alpha <= 0.003) continue;
+            const slide = promo.slides[vs.index]!;
+            const planeW = Math.min(W * 0.56, H * 0.95) * vs.camera.zoom;
+            const planeH = planeW * 9 / 16;
+            const cx = (0.5 + vs.camera.panX) * W;
+            const cy = (0.40 + vs.camera.panY) * H;
+            const quad = studioPlaneQuad(vs.camera, planeW / planeH);
+            const planeTransform = composeTransform(base.transform, {
+              x: cx - W / 2, y: cy - H / 2, scale: 1,
+              rotation: vs.camera.rollDeg, anchorX: 0, anchorY: 0,
+            });
+            const planeBox = { width: planeW, height: planeH };
+            const wipeClip = vs.wipe < 1
+              ? { x0: 0, y0: 0, x1: vs.wipe, y1: 1 } : undefined;
+            // Soft drop shadow under the floating plane.
+            layers.push({
+              ...base, ...clean, clipId: `${clip.id}:studio-shadow-${vs.index}`,
+              name: `${clip.name} · ظل الشريحة`,
+              transform: composeTransform(base.transform, {
+                x: cx - W / 2 + W * 0.012, y: cy - H / 2 + H * 0.04,
+                scale: 1, rotation: vs.camera.rollDeg,
+                anchorX: 0, anchorY: 0,
+              }),
+              opacity: base.opacity * vs.alpha * 0.3,
+              box: planeBox, kind: 'solid', color: '#2c3e46',
+              skewQuad: quad, blurPx: Math.max(4, H * 0.02),
+              ...(wipeClip ? { clipRect: wipeClip } : {}),
+            });
+            const asset = slide.mediaId ? assets.get(slide.mediaId) : undefined;
+            if (slide.mediaId && !asset) {
+              warn(`شريحة الاستديو «${slide.title}» تشير إلى وسيط مفقود — تظهر بديلة`);
+            }
+            const srcFrame = slide.sourceInFrames + vs.within * slide.speed;
+            if (asset && asset.kind !== 'audio') {
+              layers.push({
+                ...base, ...clean, clipId: `${clip.id}:studio-media-${vs.index}`,
+                name: `${clip.name} · ${slide.title}`,
+                transform: planeTransform,
+                opacity: base.opacity * vs.alpha,
+                box: planeBox, kind: 'media', assetId: asset.id,
+                assetKind: asset.kind, assetState: asset.state,
+                hasAudio: assetHasAudio(asset),
+                sourceFrame: srcFrame, sourceTimeSec: srcFrame / fps,
+                speed: ctx.speed * slide.speed, skewQuad: quad,
+                ...(wipeClip ? { clipRect: wipeClip } : {}),
+              });
+              const w = assetWarning(asset);
+              if (w) warn(w);
+            } else {
+              layers.push({
+                ...base, ...clean, clipId: `${clip.id}:studio-media-${vs.index}`,
+                name: `${clip.name} · ${slide.title}`,
+                transform: planeTransform,
+                opacity: base.opacity * vs.alpha,
+                box: planeBox, kind: 'background',
+                background: {
+                  type: 'gradient', color1: promo.accentColor,
+                  color2: promo.inkColor, angle: 135,
+                },
+                skewQuad: quad,
+                studio: payload('placeholder', vs.index,
+                  vs.within / Math.max(1, promo.slideDurationFrames)),
+                progress: vs.within / Math.max(1, promo.slideDurationFrames),
+                ...(wipeClip ? { clipRect: wipeClip } : {}),
+              });
+            }
+            // White tile grid over the plane (same warp).
+            layers.push({
+              ...base, ...clean, clipId: `${clip.id}:studio-grid-${vs.index}`,
+              name: `${clip.name} · شبكة البلاطات`,
+              transform: planeTransform,
+              opacity: base.opacity * vs.alpha,
+              box: planeBox, kind: 'background',
+              background: {
+                type: 'gradient', color1: '#ffffff',
+                color2: '#ffffff', angle: 0,
+              },
+              skewQuad: quad,
+              studio: payload('grid', vs.index,
+                vs.within / Math.max(1, promo.slideDurationFrames)),
+              ...(wipeClip ? { clipRect: wipeClip } : {}),
+            });
+            // Title block below-left of the plane, lying on the
+            // blueprint with the camera roll, revealing with a bar.
+            const reveal = vs.index === st.index && st.phase === 'slide'
+              ? st.titleReveal : 1;
+            const titleAlpha = vs.alpha * reveal;
+            if (titleAlpha > 0.003 && slide.title.trim()) {
+              const arabic = /[\u0600-\u06FF]/.test(slide.title);
+              const titleW = W * 0.46;
+              const tx = (arabic ? W * 0.42 : W * 0.37)
+                + (1 - reveal) * -W * 0.03;
+              const ty = Math.min(H * 0.79, cy + planeH * 0.70);
+              const titleTransform = composeTransform(base.transform, {
+                x: tx - W / 2, y: ty - H / 2, scale: 1,
+                rotation: vs.camera.rollDeg * 0.7,
+                anchorX: 0, anchorY: 0,
+              });
+              layers.push({
+                ...base, ...clean, clipId: `${clip.id}:studio-bar-${vs.index}`,
+                name: `${clip.name} · شريط العنوان`,
+                transform: composeTransform(base.transform, {
+                  x: tx - titleW / 2 - W * 0.016 - W / 2,
+                  y: ty - H / 2, scale: 1,
+                  rotation: vs.camera.rollDeg * 0.7,
+                  anchorX: 0, anchorY: 0,
+                }),
+                opacity: base.opacity * titleAlpha,
+                box: { width: Math.max(4, W * 0.006), height: H * 0.075 },
+                kind: 'solid', color: promo.inkColor,
+              });
+              layers.push({
+                ...base, ...clean, clipId: `${clip.id}:studio-title-${vs.index}`,
+                name: `${clip.name} · عنوان`,
+                transform: titleTransform,
+                opacity: base.opacity * titleAlpha,
+                box: { width: titleW, height: H * 0.09 },
+                kind: 'text', text: slide.title,
+                textStyle: {
+                  ...defaultTextStyle(),
+                  fontFamily: arabic ? 'Cairo' : 'Tajawal',
+                  fontSize: Math.round(H * 0.052), fontWeight: 800,
+                  color: promo.inkColor,
+                  direction: arabic ? 'rtl' : 'ltr',
+                  align: 'start',
+                  boxWidth: titleW, boxHeight: H * 0.09,
+                  shadowBlur: 0, backgroundOpacity: 0, padding: 0,
+                  letterSpacingEm: arabic ? 0 : 0.04,
+                },
+              });
+              if (slide.subtitle.trim()) {
+                layers.push({
+                  ...base, ...clean,
+                  clipId: `${clip.id}:studio-sub-${vs.index}`,
+                  name: `${clip.name} · عنوان فرعي`,
+                  transform: composeTransform(base.transform, {
+                    x: tx - W / 2, y: ty + H * 0.055 - H / 2, scale: 1,
+                    rotation: vs.camera.rollDeg * 0.7,
+                    anchorX: 0, anchorY: 0,
+                  }),
+                  opacity: base.opacity * titleAlpha * 0.85,
+                  box: { width: titleW, height: H * 0.045 },
+                  kind: 'text', text: slide.subtitle,
+                  textStyle: {
+                    ...defaultTextStyle(),
+                    fontFamily: arabic ? 'Cairo' : 'Tajawal',
+                    fontSize: Math.round(H * 0.024), fontWeight: 700,
+                    color: promo.accentColor,
+                    direction: arabic ? 'rtl' : 'ltr',
+                    align: 'start',
+                    boxWidth: titleW, boxHeight: H * 0.045,
+                    shadowBlur: 0, backgroundOpacity: 0, padding: 0,
+                    letterSpacingEm: arabic ? 0 : 0.22,
+                  },
+                });
+              }
+            }
+          }
+          if (st.phase === 'outro') {
+            layers.push({
+              ...base, ...clean, clipId: `${clip.id}:studio-outro`,
+              name: `${clip.name} · خاتمة`,
+              box: { width: W, height: H }, kind: 'background',
+              background: {
+                type: 'gradient', color1: promo.bgColor,
+                color2: promo.bgColor2, angle: 135,
+              },
+              opacity: base.opacity
+                * clamp(st.outroProgress * 2.2, 0, 1),
+              studio: payload('outro', st.index, 1),
+              progress: st.outroProgress,
+            });
+          }
+        }
+        // Slide audio (current slide only; muted by default per slide).
+        const slide = promo.slides[st.index]!;
+        const asset = slide.mediaId ? assets.get(slide.mediaId) : undefined;
+        if (asset && st.phase === 'slide' && !slide.muted && !clip.muted
+          && mods.allowTransition && ctx.audioEnabled
+          && (track.kind === 'video' || track.kind === 'audio')
+          && !track.muted && assetHasAudio(asset)
+          && (!anySolo || track.audioMix.solo)) {
+          const within = st.slideProgress * promo.slideDurationFrames;
+          const srcFrame = slide.sourceInFrames + within * slide.speed;
+          audioLayers.push({
+            clipId: `${clip.id}:studio-audio-${st.index}`,
+            trackId: track.id, assetId: asset.id, assetState: asset.state,
+            startFrame: base.startFrame, endFrame: base.endFrame,
+            sourceInSec: slide.sourceInFrames / fps,
+            sourceOutSec: (slide.sourceInFrames
+              + promo.slideDurationFrames * slide.speed) / fps,
+            speed: ctx.speed * slide.speed,
+            sourceTimeSec: srcFrame / fps,
+            effectiveSpeed: ctx.speed * slide.speed,
+            gainDb: Math.max(-96, ctx.gainDb + animated.audio.gainDb
+              + fadeGainDb(animated.fadeFactor)),
+            pan: clamp(ctx.pan + animated.audio.pan, -1, 1),
+            trackAudio: track.audioMix, reverse: false,
+          });
+        }
+        return;
+      }
       if (clip.kind === 'motion' && clip.motion) {
         const m63 = clip.restore63?.motion63;
         if (visual) layers.push({ ...base, kind: 'motion', motion: { ...clip.motion },
@@ -1495,6 +2013,50 @@ function collectRangeHits(
               iterStart = iterEnd;
             }
           }
+          continue;
+        }
+        if (clip.studioPromo) {
+          // Studio Promo slide audio for export range collection.
+          const promo = normalizeStudioPromo(clip.studioPromo);
+          promo.slides.forEach((slide, i) => {
+            if (slide.muted || !slide.mediaId) return;
+            const asset = assets.get(slide.mediaId);
+            if (!asset || !assetHasAudio(asset)) return;
+            const audio = ctx.audioEnabled
+              && (track.kind === 'video' || track.kind === 'audio')
+              && !track.muted && !clip.muted && !clip.frozen
+              && (!anySolo || track.audioMix.solo);
+            if (!audio) return;
+            const slideStart = clip.startFrame + i * promo.slideDurationFrames;
+            const slideEnd = Math.min(clipEndFrame(clip),
+              slideStart + promo.slideDurationFrames);
+            const hitStart = Math.max(slideStart, overlapStart);
+            const hitEnd = Math.min(slideEnd, overlapEnd);
+            if (!(hitEnd > hitStart)) return;
+            const synthetic: Clip = {
+              ...clip, kind: 'media', mediaId: asset.id,
+              id: `${clip.id}:studio-audio-${i}`,
+              startFrame: hitStart,
+              sourceIn: Math.round(slide.sourceInFrames
+                + (hitStart - slideStart) * slide.speed),
+              sourceOut: Math.round(slide.sourceInFrames
+                + (hitEnd - slideStart) * slide.speed),
+              speed: slide.speed, muted: false,
+              keyframes: undefined, speedCurve: undefined,
+              audioFx: undefined, tileComposer: undefined,
+              studioPromo: undefined,
+              fadeInFrames: 0, fadeOutFrames: 0,
+            };
+            if (synthetic.sourceOut > synthetic.sourceIn) {
+              hits.push({
+                clip: synthetic, track, seq: current, asset,
+                overlapStart: hitStart, overlapEnd: hitEnd,
+                map: ctx.map, speed: ctx.speed * slide.speed,
+                gainDb: ctx.gainDb, pan: ctx.pan,
+                visual: false, audio,
+              });
+            }
+          });
           continue;
         }
         if (clip.kind === 'sfx' && clip.restore63?.sfxId) {

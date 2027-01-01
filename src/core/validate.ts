@@ -27,6 +27,7 @@ import { validateBlurBrushMask52, validateVectorShape52 } from './gaps52.js';
 import { normalizeMotionBlur61, validateMotionBlur61 } from './motion61.js';
 import { validateTileComposer } from './tiles.js';
 import { normalizeRestore63, validateRestore63 } from './restore63.js';
+import { normalizeStudioPromo, validateStudioPromo } from './studioPromo.js';
 
 export class ValidationError extends Error {
   readonly code = 'VALIDATION';
@@ -691,7 +692,7 @@ function validateClipMask(v: unknown, path: string): ClipMask {
 }
 
 function validateClip(v: unknown, path: string, trackId: string): Clip {
-  const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle', 'motionBlur', 'tileComposer', 'restore63']);
+  const o = obj(v, path, ['id', 'kind', 'name', 'trackId', 'mediaId', 'sequenceId', 'startFrame', 'sourceIn', 'sourceOut', 'speed', 'transform', 'opacity', 'blendMode', 'muted', 'adjustment', 'grade', 'audio', 'text', 'textStyle', 'shape', 'background', 'animation', 'transitionIn', 'keyframes', 'trackingLink', 'stabilization', 'enabled', 'mask', 'fadeInFrames', 'fadeOutFrames', 'frozen', 'motion', 'vfx', 'effects', 'freeMask', 'skewQuad', 'parentClipId', 'depth', 'speedCurve', 'audioFx', 'blurBrush', 'vectorShape', 'particles52', 'transition52', 'cinematic52', 'layerStyle', 'motionBlur', 'tileComposer', 'restore63', 'studioPromo']);
   const kind = oneOf(o.kind, `${path}.kind`, ['media', 'sequence', 'adjustment', 'caption', 'text', 'shape', 'background', 'motion', 'vfx', 'vector', 'particles', 'tiles', 'sfx'] as const);
   const clipTrackId = uuid(o.trackId, `${path}.trackId`);
   if (clipTrackId !== trackId) fail(`${path}.trackId`, 'does not match containing track');
@@ -854,6 +855,11 @@ function validateClip(v: unknown, path: string, trackId: string): Clip {
     if (errs.length) fail(`${path}.restore63`, errs[0]!);
     const normalized = normalizeRestore63(o.restore63);
     if (normalized) clip.restore63 = normalized;
+  }
+  if (o.studioPromo !== undefined) {
+    const errs = validateStudioPromo(o.studioPromo);
+    if (errs.length) fail(`${path}.studioPromo`, errs[0]!);
+    clip.studioPromo = normalizeStudioPromo(o.studioPromo);
   }
   if (kind === 'sfx' && !clip.restore63?.sfxId) fail(path, 'sfx clip requires restore63.sfxId');
   if (o.tileComposer !== undefined) {
