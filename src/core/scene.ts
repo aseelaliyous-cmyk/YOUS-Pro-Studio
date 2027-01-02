@@ -60,6 +60,10 @@ import {
   MOTION_BLUR_LIMITS61, isMotionBlurActive61, motionBlurOffsets61,
 } from './motion61.js';
 import {
+  evaluateTextAnim63, photoShowLayout63, sfxById63,
+  type Restore63Clip, type TextAnim63State,
+} from './restore63.js';
+import {
   evaluateTile, tileMotionProgress, tileSourceFrame, tileStyleOf,
   type TileLayerGeometry,
 } from './tiles.js';
@@ -134,6 +138,9 @@ interface SceneLayerBase {
    *  'tiles' clip. The compositor paints content clipped to the rounded
    *  tile rect with border/shadow/background from this geometry. */
   tile?: TileLayerGeometry;
+  /** Restore-63 payload + evaluated text-animation state. */
+  restore63?: Restore63Clip;
+  textAnim63State?: TextAnim63State;
 }
 
 export interface MediaSceneLayer extends SceneLayerBase {
@@ -207,6 +214,8 @@ export interface AudioSceneLayer {
   sourceTimeSec?: number;
   /** Instantaneous effective speed at the evaluated frame. */
   effectiveSpeed?: number;
+  /** Restore-63 synthesized SFX id (no asset file). */
+  sfxId?: string;
 }
 
 export interface SceneEvaluation {
@@ -250,6 +259,7 @@ export interface AudioSegment {
   trackAudio: TrackAudio;
   audioFx?: AudioFxSettings;
   reverse?: boolean;
+  sfxId?: string;
 }
 
 // ------------------------------------------------------------------ helpers
@@ -658,7 +668,60 @@ function evaluateSceneInternal(
           allowTransition: false,
         };
       }
+      // Restore-63 independent exit transition (last durationFrames).
+      const transOut = clip.restore63?.transitionOut;
+      if (mods.allowTransition && transOut) {
+        const dur = clipDurationFrames(clip);
+        if (localFrame >= dur - transOut.durationFrames && localFrame < dur) {
+          const p = (localFrame - (dur - transOut.durationFrames) + 0.5)
+            / transOut.durationFrames;
+          const ts = evaluateTransition(
+            { type: transOut.type as never, durationFrames: transOut.durationFrames,
+              direction: transOut.direction as never }, 1 - p);
+          const next = track.clips.find(
+            (c) => c.id !== clip.id && c.startFrame === end);
+          if (next && ts.outOpacity > 0) {
+            processClip(track, next, next.startFrame, {
+              opacityMul: mods.opacityMul * ts.outOpacity,
+              offsetXFrac: mods.offsetXFrac + ts.outOffsetX,
+              offsetYFrac: mods.offsetYFrac + ts.outOffsetY,
+              scaleMul: mods.scaleMul * ts.outScaleMul,
+              allowTransition: false,
+            });
+          }
+          if (ts.underlayColor && ts.underlayOpacity > 0) {
+            layers.push({
+              clipId: `${clip.id}:underlay-out63`, trackId: track.id, name: 'انتقال خروج',
+              startFrame: mapFrame(ctx.map, clip.startFrame), endFrame: mapFrame(ctx.map, end),
+              sourceFrame: clip.sourceIn, sourceTimeSec: clip.sourceIn / fpsValue(current.fps),
+              transform: composeTransform(ctx.transform, { x: 0, y: 0, scale: 1, rotation: 0 }),
+              opacity: ts.underlayOpacity, blendMode: 'normal', speed: ctx.speed,
+              box: { width: current.width, height: current.height },
+              kind: 'solid', color: ts.underlayColor,
+            });
+          }
+          effective = {
+            ...effective,
+            opacityMul: effective.opacityMul * ts.inOpacity,
+            offsetXFrac: effective.offsetXFrac + ts.inOffsetX,
+            offsetYFrac: effective.offsetYFrac + ts.inOffsetY,
+            scaleMul: effective.scaleMul * ts.inScaleMul,
+            rotationDeg: (effective.rotationDeg ?? 0) + ts.inRotationDeg,
+            blurPx: (effective.blurPx ?? 0) + ts.inBlurPx,
+            clipRect: ts.inClipRect ?? effective.clipRect,
+            clipCircle: ts.inClipCircle ?? effective.clipCircle,
+            clipPolygon: ts.inClipPolygon ?? effective.clipPolygon,
+            clipRects: ts.inClipRects ?? effective.clipRects,
+          };
+        }
+      }
       const anim = evaluateAnimation(clip.animation, localFrame, clipDurationFrames(clip));
+      const textAnim63State = clip.restore63?.textAnim63
+        ? evaluateTextAnim63(clip.restore63.textAnim63,
+          clamp(localFrame / Math.max(1, Math.min(clipDurationFrames(clip),
+            Math.round(fpsValue(current.fps) * 1.2))), 0, 1),
+          localFrame / fpsValue(current.fps))
+        : undefined;
       const animated = evaluateClipAnimated(clip, localFrame);
       // Phase 5: tracking link overrides position (and optionally
       // scale/rotation) from the stored analysis, in sequence px.
@@ -686,6 +749,10 @@ function evaluateSceneInternal(
           animated.transform.x += correction.dx * clip.stabilization.strength;
           animated.transform.y += correction.dy * clip.stabilization.strength;
           animated.transform.scale *= clip.stabilization.cropZoom;
+          if (clip.stabilization.correctRotation) {
+            animated.transform.rotation += correction.rotationDeg
+              * clip.stabilization.strength;
+          }
         }
       }
       // 5.1 parent link: compose ancestor transforms (cycle-safe).
@@ -718,10 +785,10 @@ function evaluateSceneInternal(
           ? sourceFrameAt(clip.speedCurve, localFrame, clipDurationFrames(clip), clip.sourceIn, clip.sourceOut)
           : clip.sourceIn + localFrame * clip.speed;
       const transform = composeTransform(ctx.transform, {
-        x: animated.transform.x + (effective.offsetXFrac + anim.offsetX) * current.width,
-        y: animated.transform.y + (effective.offsetYFrac + anim.offsetY) * current.height,
-        scale: animated.transform.scale * effective.scaleMul * anim.scaleMul,
-        rotation: animated.transform.rotation + (effective.rotationDeg ?? 0) + anim.rotationDeg,
+        x: animated.transform.x + (effective.offsetXFrac + anim.offsetX + (textAnim63State?.dxFrac ?? 0)) * current.width,
+        y: animated.transform.y + (effective.offsetYFrac + anim.offsetY + (textAnim63State?.dyFrac ?? 0)) * current.height,
+        scale: animated.transform.scale * effective.scaleMul * anim.scaleMul * (textAnim63State?.scale ?? 1),
+        rotation: animated.transform.rotation + (effective.rotationDeg ?? 0) + anim.rotationDeg + (textAnim63State?.rotationDeg ?? 0),
         anchorX: animated.transform.anchorX ?? 0,
         anchorY: animated.transform.anchorY ?? 0,
         ...((animated.transform.scaleX ?? 1) !== 1
@@ -737,7 +804,7 @@ function evaluateSceneInternal(
         sourceTimeSec: sourceFrame / fpsValue(current.fps),
         transform,
         opacity: ctx.opacity * animated.opacity * effective.opacityMul * anim.opacityMul
-          * animated.fadeFactor,
+          * animated.fadeFactor * (textAnim63State?.opacity ?? 1),
         blendMode: clip.blendMode !== 'normal' ? clip.blendMode : ctx.blendMode,
         speed: ctx.speed * clip.speed,
         ...(effective.clipRect ? { clipRect: effective.clipRect } : {}),
@@ -749,12 +816,12 @@ function evaluateSceneInternal(
         ...(clip.skewQuad ? { skewQuad: clip.skewQuad } : {}),
         ...(clip.layerStyle ? { layerStyle: clip.layerStyle } : {}),
         depth: animated.depth,
-        scaleXMul: (effective.scaleXMul ?? 1) * anim.scaleXMul,
-        blurPx: (effective.blurPx ?? 0) + anim.blurPx,
+        scaleXMul: (effective.scaleXMul ?? 1) * anim.scaleXMul * (textAnim63State?.scaleX ?? 1),
+        blurPx: (effective.blurPx ?? 0) + anim.blurPx + (textAnim63State?.blurPx ?? 0),
         skewXDeg: (effective.skewXDeg ?? 0) + anim.skewXDeg,
         letterSpacingEm: anim.letterSpacingEm,
-        glowStrength: anim.glowStrength,
-        charReveal: anim.charReveal,
+        glowStrength: anim.glowStrength + (textAnim63State?.glow ?? 0),
+        charReveal: textAnim63State?.charReveal ?? anim.charReveal,
         ...(effective.clipCircle ? { clipCircle: effective.clipCircle } : {}),
         ...(effective.clipPolygon ? { clipPolygon: effective.clipPolygon } : {}),
         ...(effective.clipRects ? { clipRects: effective.clipRects } : {}),
@@ -762,6 +829,8 @@ function evaluateSceneInternal(
           ? clamp(localFrame / (clipDurationFrames(clip) - 1), 0, 1) : 1,
         ...(clip.blurBrush && clip.blurBrush.strokes.length ? { blurBrush: clip.blurBrush } : {}),
         ...(effective.rgbShiftPx ? { rgbShiftPx: effective.rgbShiftPx } : {}),
+        ...(clip.restore63 ? { restore63: clip.restore63 } : {}),
+        ...(textAnim63State ? { textAnim63State } : {}),
         // 6.1 motion blur: the clip's own settings win, else inherit a
         // containing sequence clip's. Adjustment/caption/sequence clips
         // never carry it themselves (sequence leaves inherit above).
@@ -857,8 +926,31 @@ function evaluateSceneInternal(
         return;
       }
       if (clip.kind === 'motion' && clip.motion) {
+        const m63 = clip.restore63?.motion63;
         if (visual) layers.push({ ...base, kind: 'motion', motion: { ...clip.motion },
-          box: { width: clip.motion.width, height: clip.motion.height } });
+          box: m63 ? { width: m63.width, height: m63.height }
+            : { width: clip.motion.width, height: clip.motion.height } });
+        return;
+      }
+      if (clip.kind === 'sfx' && clip.restore63?.sfxId) {
+        const entry = sfxById63(clip.restore63.sfxId);
+        const contributesAudio = mods.allowTransition && ctx.audioEnabled
+          && track.kind === 'audio' && !track.muted && !clip.muted
+          && (!anySolo || track.audioMix.solo);
+        if (contributesAudio && entry) {
+          audioLayers.push({
+            clipId: clip.id, trackId: track.id, assetId: `sfx63:${entry.id}`,
+            assetState: 'online', sfxId: entry.id,
+            startFrame: base.startFrame, endFrame: base.endFrame,
+            sourceInSec: 0, sourceOutSec: entry.durationSec,
+            speed: base.speed, sourceTimeSec: localFrame / fpsValue(current.fps),
+            effectiveSpeed: base.speed,
+            gainDb: Math.max(-96, ctx.gainDb + animated.audio.gainDb
+              + fadeGainDb(animated.fadeFactor)),
+            pan: clamp(ctx.pan + animated.audio.pan, -1, 1),
+            trackAudio: track.audioMix, reverse: false,
+          });
+        }
         return;
       }
       if (clip.kind === 'vfx' && clip.vfx) {
@@ -1071,6 +1163,39 @@ function evaluateSceneInternal(
         }
         return;
       }
+      // Restore-63 photo show: expand to one media layer per photo.
+      if (clip.restore63?.photoShow && visual && track.kind === 'video') {
+        const show = clip.restore63.photoShow;
+        const ids = show.assetIds.length ? show.assetIds
+          : (clip.mediaId ? [clip.mediaId] : []);
+        const layout = photoShowLayout63(show.style, ids.length,
+          base.progress ?? 0, show.speed);
+        const ordered = ids.map((id, i) => ({ id, i, l: layout[i]! }))
+          .sort((a, b) => a.l.z - b.l.z);
+        layers.push({
+          ...base, clipId: `${clip.id}:photobg63`, name: clip.name,
+          box: { width: current.width, height: current.height },
+          kind: 'solid', color: show.backgroundColor,
+          restore63: undefined, textAnim63State: undefined,
+        });
+        for (const { id, i, l } of ordered) {
+          const asset = assets.get(id);
+          if (!asset || l.opacity <= 0.01) continue;
+          layers.push({
+            ...base, clipId: `${clip.id}:photo63:${i}`, name: asset.name,
+            transform: composeTransform(base.transform, {
+              x: l.x * current.width, y: l.y * current.height,
+              scale: l.scale, rotation: l.rotationDeg, anchorX: 0, anchorY: 0,
+            }),
+            opacity: base.opacity * l.opacity,
+            box: { width: current.width * 0.52, height: current.height * 0.62 },
+            kind: 'media', assetId: asset.id, assetKind: asset.kind,
+            assetState: asset.state, hasAudio: false,
+            restore63: undefined, textAnim63State: undefined,
+          });
+        }
+        return;
+      }
       // media clip
       const asset = clip.mediaId ? assets.get(clip.mediaId) : undefined;
       if (!asset) { warn(`المقطع «${clip.name}» يشير إلى أصل مفقود — تم تخطيه`); return; }
@@ -1081,6 +1206,17 @@ function evaluateSceneInternal(
         && !track.muted && !clip.muted && !clip.frozen && hasAudio
         && (!anySolo || track.audioMix.solo);
       if (contributesVisual) {
+        if (clip.restore63?.blurFill || clip.restore63?.filter63 === 'blur-fill') {
+          layers.push({
+            ...base, clipId: `${clip.id}:blurfill63`, name: `${clip.name} · خلفية مموّهة`,
+            transform: { ...base.transform, x: 0, y: 0,
+              scale: base.transform.scale * 2.6, rotation: 0 },
+            opacity: base.opacity * 0.92, blurPx: 42,
+            kind: 'media', assetId: asset.id, assetKind: asset.kind,
+            assetState: asset.state, hasAudio: false,
+            restore63: undefined, textAnim63State: undefined,
+          });
+        }
         layers.push({
           ...base, kind: 'media', assetId: asset.id, assetKind: asset.kind,
           assetState: asset.state, hasAudio,
@@ -1132,13 +1268,41 @@ function evaluateSceneInternal(
     const cue = cueAtTime(
       seq.captions.cues, framesToMs(Math.max(0, Math.floor(at)), seq.fps));
     if (cue) {
+      const cueMs = framesToMs(Math.max(0, Math.floor(at)), seq.fps);
+      const cueDur = Math.max(1, cue.endMs - cue.startMs);
+      const cueProgress = Math.min(1, Math.max(0, (cueMs - cue.startMs) / cueDur));
+      const anim63 = cue.style63?.anim && cue.style63.anim !== 'none'
+        && cue.style63.anim !== 'fade' && cue.style63.anim !== 'rise'
+        && cue.style63.anim !== 'pop'
+        ? evaluateTextAnim63(cue.style63.anim as never, cueProgress,
+          (cueMs - cue.startMs) / 1000)
+        : undefined;
       layers.push({
         clipId: `caption-cue:${cue.id}`, trackId: 'captions', name: 'كابشن',
         startFrame: at, endFrame: at + 1, sourceFrame: at,
         sourceTimeSec: at / fpsValue(seq.fps),
-        transform: { x: 0, y: 0, scale: 1, rotation: 0, anchorX: 0, anchorY: 0 },
-        opacity: 1, blendMode: 'normal', speed: 1,
-        kind: 'caption', text: cue.text, captionStyle: { ...seq.captions.style },
+        transform: {
+          x: (anim63?.dxFrac ?? 0) * seq.width,
+          y: (anim63?.dyFrac ?? 0) * seq.height,
+          scale: anim63?.scale ?? 1,
+          rotation: anim63?.rotationDeg ?? 0, anchorX: 0, anchorY: 0,
+        },
+        opacity: anim63?.opacity ?? 1, blendMode: 'normal', speed: 1,
+        kind: 'caption', text: cue.text,
+        ...(anim63 ? { textAnim63State: anim63 } : {}),
+        captionStyle: {
+          ...seq.captions.style,
+          ...(cue.style63?.color ? { color: cue.style63.color } : {}),
+          ...(cue.style63?.backgroundColor
+            ? { backgroundColor: cue.style63.backgroundColor } : {}),
+          ...(cue.style63?.fontFamily ? { fontFamily: cue.style63.fontFamily } : {}),
+          ...(cue.style63?.fontSizeScale
+            ? { fontSize: seq.captions.style.fontSize * cue.style63.fontSizeScale } : {}),
+        },
+        ...(cue.style63?.anim && cue.style63.anim !== 'none'
+          && cue.style63.anim !== 'fade' && cue.style63.anim !== 'rise'
+          && cue.style63.anim !== 'pop'
+          ? { restore63: { textAnim63: cue.style63.anim as never } } : {}),
       });
     }
   }
@@ -1157,7 +1321,8 @@ interface RangeHit {
   clip: Clip;
   track: Track;
   seq: Sequence;
-  asset: MediaAsset;
+  asset?: MediaAsset;
+  sfxId?: string;
   /** Overlap with the requested range, in `seq` frame coordinates. */
   overlapStart: number;
   overlapEnd: number;
@@ -1332,6 +1497,19 @@ function collectRangeHits(
           }
           continue;
         }
+        if (clip.kind === 'sfx' && clip.restore63?.sfxId) {
+          const audio = ctx.audioEnabled && track.kind === 'audio'
+            && !track.muted && !clip.muted && (!anySolo || track.audioMix.solo);
+          if (audio) {
+            hits.push({
+              clip, track, seq: current, sfxId: clip.restore63.sfxId,
+              overlapStart, overlapEnd, map: ctx.map,
+              speed: ctx.speed * clip.speed, gainDb: ctx.gainDb, pan: ctx.pan,
+              visual: false, audio,
+            });
+          }
+          continue;
+        }
         if (clip.kind !== 'media') continue;
         const asset = clip.mediaId ? assets.get(clip.mediaId) : undefined;
         if (!asset) continue;
@@ -1418,7 +1596,8 @@ export function collectAudioSegments(
         : hit.speed;
       segments.push({
         clipId: hit.clip.id,
-        assetId: hit.asset.id,
+        assetId: hit.asset?.id ?? `sfx63:${hit.sfxId}`,
+        ...(hit.sfxId ? { sfxId: hit.sfxId } : {}),
         startSec: (subTopStart - rangeStart) / topFps,
         durationSec: (subTopEnd - subTopStart) / topFps,
         sourceInSec: sourceFrame / fpsValue(hit.seq.fps),
@@ -1448,8 +1627,8 @@ export function collectRangeWarnings(
   const warnings: string[] = [];
   const seenAssets = new Set<string>();
   for (const hit of hits) {
-    if (seenAssets.has(hit.asset.id)) continue;
-    const w = assetWarning(hit.asset);
+    if (!hit.asset || seenAssets.has(hit.asset.id)) continue;
+    const w = hit.asset ? assetWarning(hit.asset) : null;
     if (w) { seenAssets.add(hit.asset.id); warnings.push(w); }
   }
   return warnings;

@@ -243,20 +243,22 @@ const tick = async (n = 3): Promise<void> => {
 test('browser catalog covers all 5.3 content: 44 transitions, 120 templates, 137 shapes, 16 cinematic', () => {
   const catalog = buildBrowserCatalog();
   const counts = browserCatalogCounts(catalog);
-  assert.equal(catalog.length, 473);
-  assert.equal(counts.transition, 44);
+  assert.equal(catalog.length, 612);
+  assert.equal(counts.transition, 76);
   assert.equal(counts.template, 120);
-  assert.equal(counts.shape, 137);
+  assert.equal(counts.shape, 147);
   assert.equal(counts.cinematic, 16);
   assert.equal(counts.background, 28);
   assert.equal(counts.particle, 16);
-  assert.equal(counts.effect, 6);
-  assert.equal(counts.text, 22);
-  assert.equal(counts.motion, 7);
-  assert.equal(counts.vfx, 8);
+  assert.equal(counts.effect, 10);
+  assert.equal(counts.text, 48);
+  assert.equal(counts.motion, 14);
+  assert.equal(counts.vfx, 14);
   assert.equal(counts.emoji, 55);
-  assert.equal(counts.social, 14);
+  assert.equal(counts.social, 22);
   const ids = new Set(catalog.map((it) => it.id));
+  assert.equal(counts.sfx, 40);
+  assert.equal(counts.photo, 6);
   assert.equal(ids.size, catalog.length);
 });
 
@@ -267,7 +269,7 @@ test('browser search is Arabic-tolerant and filters by category', () => {
   assert.ok(neon.some((it) => it.category === 'template'));
   assert.ok(searchBrowserCatalog(catalog, 'تلاش').length >= 2);
   const transitions = searchBrowserCatalog(catalog, '', { category: 'transition' });
-  assert.equal(transitions.length, 44);
+  assert.equal(transitions.length, 76);
   assert.equal(searchBrowserCatalog(catalog, 'zzz-no-match').length, 0);
   // Multi-word query: every word must match.
   assert.ok(searchBrowserCatalog(catalog, 'انترو قناة').length >= 1);
@@ -396,11 +398,11 @@ test('visual browser renders every catalog card with a live canvas, fav and appl
   browser.render();
   const grid = root.querySelector('.ui54-browser-grid')!;
   assert.ok(grid, 'grid rendered');
-  assert.equal(grid.children.length, 473);
+  assert.equal(grid.children.length, 612);
   const cards = grid.querySelectorAll('button');
-  assert.ok(cards.length >= 473);
+  assert.ok(cards.length >= 612);
   const canvases = grid.querySelectorAll('canvas');
-  assert.equal(canvases.length, 473);
+  assert.equal(canvases.length, 612);
   // Every card preview canvas was painted live (stub ctx recorded calls).
   assert.ok(canvases.every((c) => c.getContext('2d').calls.length > 0));
   // No <img> elements anywhere in the browser: previews are canvases.

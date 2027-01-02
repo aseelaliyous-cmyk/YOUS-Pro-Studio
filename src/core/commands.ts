@@ -35,6 +35,7 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   { id: 'project.saveAs', titleAr: 'حفظ باسم', titleEn: 'Save As', categoryAr: 'مشروع', keywords: 'حفظ باسم نسخة save as', defaultBinding: mod('KeyS', true) },
   { id: 'project.import', titleAr: 'استيراد وسائط', titleEn: 'Import Media', categoryAr: 'مشروع', keywords: 'استيراد فيديو صوت صورة import media', defaultBinding: mod('KeyI') },
   { id: 'project.exportOpen', titleAr: 'فتح لوحة التصدير', titleEn: 'Open Export', categoryAr: 'مشروع', keywords: 'تصدير اخراج export render', defaultBinding: mod('KeyE') },
+  { id: 'project.exportStart', titleAr: 'بدء التصدير بالإعدادات الحالية', titleEn: 'Start Export with Current Settings', categoryAr: 'مشروع', keywords: 'تصدير بدء اخراج سريع export start render queue', defaultBinding: mod('KeyE', true) },
   { id: 'project.settings', titleAr: 'إعدادات المشروع', titleEn: 'Project Settings', categoryAr: 'مشروع', keywords: 'اعدادات مشروع ابعاد دقة اطارات fps عمودي خلفية صوت project settings dimensions resolution frame rate', defaultBinding: null },
   // Edit
   { id: 'edit.undo', titleAr: 'تراجع', titleEn: 'Undo', categoryAr: 'تحرير', keywords: 'تراجع الغاء undo', defaultBinding: mod('KeyZ') },
@@ -123,13 +124,22 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   { id: 'edit.closeGaps', titleAr: 'إغلاق فجوات المسارات', titleEn: 'Close Track Gaps', categoryAr: 'تحرير', keywords: 'فجوات مغناطيسي gaps magnetic close', defaultBinding: null },
   { id: 'clip.compound', titleAr: 'إنشاء مقطع مركّب', titleEn: 'Make Compound Clip', categoryAr: 'مقاطع', keywords: 'مركب متداخل compound nested', defaultBinding: null },
   { id: 'clip.openCompound', titleAr: 'فتح المقطع المركّب', titleEn: 'Open Compound Clip', categoryAr: 'مقاطع', keywords: 'فتح مركب متداخل compound nested open', defaultBinding: null },
-  { id: 'clip.crossfade', titleAr: 'تلاشٍ متقاطع مع السابق', titleEn: 'Crossfade with Previous', categoryAr: 'مقاطع', keywords: 'تلاشي متقاطع crossfade dissolve', defaultBinding: null },
+  { id: 'clip.crossfade', titleAr: 'تلاشٍ متقاطع مع السابق', titleEn: 'Crossfade with Previous', categoryAr: 'مقاطع', keywords: 'تلاشي متقاطع انتقال crossfade dissolve transition', defaultBinding: alt('KeyD') },
+  { id: 'clip.addText', titleAr: 'إضافة نص حر عند المؤشر', titleEn: 'Add Free Text at Playhead', categoryAr: 'مقاطع', keywords: 'نص حر كتابة عنوان text title add', defaultBinding: plain('KeyX') },
   { id: 'library.elements', titleAr: 'مكتبة العناصر والمؤثرات', titleEn: 'Elements Library', categoryAr: 'مكتبات', keywords: 'موشن عناصر مؤثرات خلفيات ايموجي motion vfx elements', defaultBinding: null },
   { id: 'library.layouts', titleAr: 'تخطيطات ومونتاج تلقائي', titleEn: 'Layouts and Auto Montage', categoryAr: 'مكتبات', keywords: 'تقسيم شاشة فسيفساء مونتاج تلقائي عرض صور split mosaic montage slideshow', defaultBinding: null },
   { id: 'library.animations', titleAr: 'حركات النص والعناصر', titleEn: 'Text Animations', categoryAr: 'مكتبات', keywords: 'حركات نص دخول animation text', defaultBinding: null },
   { id: 'library.transitions', titleAr: 'مكتبة الانتقالات', titleEn: 'Transitions Library', categoryAr: 'مكتبات', keywords: 'انتقالات transition dissolve wipe', defaultBinding: null },
   { id: 'library.openverse', titleAr: 'صور مجانية Openverse', titleEn: 'Free Images Openverse', categoryAr: 'مكتبات', keywords: 'صور مجانية ترخيص openverse free images', defaultBinding: null },
   { id: 'library.importFont', titleAr: 'استيراد خط محلي', titleEn: 'Import Local Font', categoryAr: 'مكتبات', keywords: 'خط استيراد font import', defaultBinding: null },
+  { id: 'edit.group63', titleAr: 'تجميع المحدد (دون دمج)', titleEn: 'Group Selection', categoryAr: 'تحرير', keywords: 'تجميع مجموعة group', defaultBinding: mod('KeyG') },
+  { id: 'edit.ungroup63', titleAr: 'فك التجميع', titleEn: 'Ungroup', categoryAr: 'تحرير', keywords: 'فك تجميع ungroup', defaultBinding: mod('KeyG', true) },
+  { id: 'clip.trimStartToPlayhead63', titleAr: 'قص بداية المقطع إلى المؤشر', titleEn: 'Trim Start to Playhead', categoryAr: 'مقاطع', keywords: 'قص بداية مؤشر trim start playhead q', defaultBinding: plain('KeyQ') },
+  { id: 'clip.trimEndToPlayhead63', titleAr: 'قص نهاية المقطع إلى المؤشر', titleEn: 'Trim End to Playhead', categoryAr: 'مقاطع', keywords: 'قص نهاية مؤشر trim end playhead w', defaultBinding: plain('KeyW') },
+  { id: 'clip.flipX63', titleAr: 'قلب أفقي', titleEn: 'Flip Horizontal', categoryAr: 'مقاطع', keywords: 'قلب افقي مرآة flip horizontal mirror', defaultBinding: null },
+  { id: 'clip.flipY63', titleAr: 'قلب عمودي', titleEn: 'Flip Vertical', categoryAr: 'مقاطع', keywords: 'قلب عمودي flip vertical', defaultBinding: null },
+  { id: 'asset.delete63', titleAr: 'حذف الأصل المحدد من المكتبة', titleEn: 'Delete Selected Asset', categoryAr: 'مكتبات', keywords: 'حذف اصل مكتبة وسائط delete asset library', defaultBinding: null },
+  { id: 'asset.relinkFolder63', titleAr: 'إعادة ربط جماعية من مجلد', titleEn: 'Bulk Relink from Folder', categoryAr: 'مكتبات', keywords: 'ربط جماعي مفقود مجلد relink bulk folder missing', defaultBinding: null },
   { id: 'app.clearProxyCache', titleAr: 'مسح النسخ الخفيفة المخزنة (بروكسي)', titleEn: 'Clear Proxy Cache', categoryAr: 'تطبيق', keywords: 'مسح كاش بروكسي وكيل cache proxy clear', defaultBinding: null },
 ];
 
@@ -209,8 +219,13 @@ export function normalizeSearchText(text: string): string {
  * Exact substring and word-start matches score highest, gaps are penalized.
  */
 export function fuzzyScore(query: string, text: string): number {
-  const q = normalizeSearchText(query);
-  const t = normalizeSearchText(text);
+  return fuzzyScoreNormalized(normalizeSearchText(query), normalizeSearchText(text));
+}
+
+/** fuzzyScore on already-normalized strings (searchCommands caches
+ *  the normalized haystacks per registry, so a palette keystroke no
+ *  longer re-normalizes every title/keyword with seven regex passes). */
+function fuzzyScoreNormalized(q: string, t: string): number {
   if (q.length === 0) return 0;
   if (t.length === 0) return -1;
   const substringAt = t.indexOf(q);
@@ -242,6 +257,24 @@ export interface CommandSearchHit {
   score: number;
 }
 
+const haystackCache = new WeakMap<
+  readonly CommandDefinition[], string[][]>();
+function normalizedHaystacks(
+  definitions: readonly CommandDefinition[],
+): string[][] {
+  let cached = haystackCache.get(definitions);
+  if (!cached) {
+    cached = definitions.map((definition) => [
+      normalizeSearchText(definition.titleAr),
+      normalizeSearchText(definition.titleEn),
+      normalizeSearchText(`${definition.categoryAr} ${definition.keywords}`),
+      normalizeSearchText(definition.id),
+    ]);
+    haystackCache.set(definitions, cached);
+  }
+  return cached;
+}
+
 export function searchCommands(
   definitions: readonly CommandDefinition[], query: string, limit = 30,
 ): CommandSearchHit[] {
@@ -249,20 +282,20 @@ export function searchCommands(
   if (q.length === 0) {
     return definitions.slice(0, limit).map((definition) => ({ definition, score: 0 }));
   }
-  const hits: CommandSearchHit[] = [];
-  for (const definition of definitions) {
-    const haystacks = [
-      definition.titleAr, definition.titleEn,
-      `${definition.categoryAr} ${definition.keywords}`, definition.id,
-    ];
+  const nq = normalizeSearchText(q);
+  const haystacks = normalizedHaystacks(definitions);
+  const hits: (CommandSearchHit & { index: number })[] = [];
+  for (let index = 0; index < definitions.length; index++) {
     let best = -1;
-    for (const h of haystacks) best = Math.max(best, fuzzyScore(q, h));
-    if (best >= 0) hits.push({ definition, score: best });
+    for (const h of haystacks[index]!) {
+      best = Math.max(best, fuzzyScoreNormalized(nq, h));
+    }
+    if (best >= 0) hits.push({ definition: definitions[index]!, score: best, index });
   }
   // Equal scores keep registry order (e.g. «حفظ» before «حفظ باسم»).
-  hits.sort((a, b) => b.score - a.score
-    || definitions.indexOf(a.definition) - definitions.indexOf(b.definition));
-  return hits.slice(0, limit);
+  hits.sort((a, b) => b.score - a.score || a.index - b.index);
+  return hits.slice(0, limit)
+    .map(({ definition, score }) => ({ definition, score }));
 }
 
 // ------------------------------------------------------------- shortcuts

@@ -53,6 +53,7 @@ export interface ExportAudioInput {
   trackAudio: TrackAudio;
   audioFx?: AudioFxSettings;
   reverse?: boolean;
+  sfxId?: string;
 }
 
 export interface ExportJobSettings {
@@ -144,7 +145,7 @@ const SETTINGS_KEYS = new Set([
   'colorSpace',
 ]);
 const AUDIO_KEYS = new Set([
-  'assetId', 'path', 'startSec', 'durationSec', 'sourceInSec', 'speed', 'gainDb', 'pan', 'trackId', 'trackAudio', 'audioFx', 'reverse',
+  'assetId', 'path', 'startSec', 'durationSec', 'sourceInSec', 'speed', 'gainDb', 'pan', 'trackId', 'trackAudio', 'audioFx', 'reverse', 'sfxId',
 ]);
 const MAX_PIXELS = 3840 * 2160;
 const MAX_DURATION_SEC = 7200;

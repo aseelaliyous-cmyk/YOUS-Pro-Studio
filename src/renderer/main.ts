@@ -8,7 +8,8 @@ import {
   defaultClipMask,
   defaultColorGrade, defaultDucking, defaultMasterAudio, defaultTrackAudio,
   defaultTextStyle, findClip, formatTimecode,
-  fpsValue, makeEditorState, makeProject, makeSession, newId, sequenceDurationFrames,
+  cachedSequenceDurationFrames, fpsValue, makeEditorState, makeProject, makeSession, newId,
+  sequenceDurationFrames,
   type AnimatableProp, type BackgroundStyle, type Clip, type ClipKeyframes,
   type ClipMask,
   type EditorState, type KeyframeTrack, type Marker, type MediaAsset, type Project,
@@ -36,6 +37,8 @@ import {
   setClipTransition,
   setDucking, setMasterAudio, setTrackAudio, setTrackFlags, slideClip, slipClip, snapFrame,
   splitClip, trimClip, updateClipProps, zoomAround, type ClipPatch, type TrimMode,
+  groupClips63, ungroupClips63, deleteAsset63, trimClipToPlayhead63, flipClip63,
+  expandGroupSelection63,
 } from '../core/timeline.js';
 import { validateProject } from '../core/validate.js';
 import {
@@ -171,6 +174,10 @@ import {
 } from '../core/fx51.js';
 import { SPEED_CURVE_PRESETS } from '../core/timeAudio51.js';
 import { mutateProject51 } from '../core/timeline.js';
+import {
+  decodeRisk63, TEXT_ANIM63_CATALOG, TRANSITION_LAYER_TYPES63,
+  type Restore63Clip,
+} from '../core/restore63.js';
 import { moveTrack51, planFilmstrip51, selectClipsInPixelRect51 } from '../core/tools51.js';
 
 // ---------------------------------------------------------------- dom helpers
@@ -464,10 +471,20 @@ function selectedAsset(): MediaAsset | undefined {
     ? store.state.project.mediaPool.find((a) => a.id === selectedAssetId)
     : undefined;
 }
+// Asset lookup by id, cached per project object identity (every
+// edit clones the project, so the cache can never go stale; during
+// playback/drag-render the same project hits). Was a linear
+// mediaPool scan per visible clip per timeline frame.
+const assetMapCache = new WeakMap<Project, Map<string, MediaAsset>>();
 function assetOfClip(clip: Clip): MediaAsset | undefined {
-  return clip.mediaId
-    ? store.state.project.mediaPool.find((a) => a.id === clip.mediaId)
-    : undefined;
+  if (!clip.mediaId) return undefined;
+  const project = store.state.project;
+  let map = assetMapCache.get(project);
+  if (!map) {
+    map = new Map(project.mediaPool.map((a) => [a.id, a]));
+    assetMapCache.set(project, map);
+  }
+  return map.get(clip.mediaId);
 }
 function setPlayhead(frame: number): void {
   const f = Math.max(0, Math.round(frame));
@@ -627,9 +644,57 @@ function chapterMarkerAtPlayhead(): void {
 // ---------------------------------------------------------------- render
 interface RenderOpts { light?: boolean; skipLibrary?: boolean; skipInspector?: boolean; }
 
+/** textContent assignment only when the value actually changes:
+ *  same-value writes still invalidate style/layout in the frame. */
+function setTextIfChanged(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+let toolButtonsCache: HTMLButtonElement[] | null = null;
 function render(opts: RenderOpts = {}): void {
   const state = store.state;
   const s = seq();
+  if (opts.light) {
+    // Playhead/view-only change (playback, scrub, zoom, scroll):
+    // chrome (undo labels, tabs, tools, toggles) cannot have changed,
+    // so rebuilding it per frame was pure cost — measured in the
+    // smoothness pass. Only the play icon, timecode, zoom readout,
+    // preview and timeline update here; every state-changing path
+    // still goes through the full render below.
+    setIconLabel55(ui.btnPlay, playing ? 'pause' : 'play', playing ? 'إيقاف' : 'تشغيل', 16);
+    // Toggle buttons are flipped through light renders (loop/guides/
+    // safe-area commands), so their pressed state syncs here too.
+    ui.btnSnap.classList.toggle('active', snapEnabled);
+    ui.btnSnap.setAttribute('aria-pressed', String(snapEnabled));
+    ui.btnLoop.classList.toggle('active', loopEnabled);
+    ui.btnLoop.setAttribute('aria-pressed', String(loopEnabled));
+    ui.btnSafeArea.classList.toggle('active', safeAreaEnabled);
+    ui.btnSafeArea.setAttribute('aria-pressed', String(safeAreaEnabled));
+    ui.btnGuides.classList.toggle('active', guidesEnabled);
+    ui.btnGuides.setAttribute('aria-pressed', String(guidesEnabled));
+    // Tool switching also goes through light renders (setTool).
+    toolButtonsCache ??= [...document.querySelectorAll<HTMLButtonElement>('.tool-btn')];
+    for (const b of toolButtonsCache) {
+      const active = b.dataset.tool === tool;
+      if (b.classList.contains('active') !== active) {
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      }
+    }
+    const zoomLabel54 = document.getElementById('ui54-zoom-label');
+    if (zoomLabel54) setTextIfChanged(zoomLabel54, `${zoomPercent54(ppf)}٪`);
+    setTextIfChanged(ui.timecode, formatTimecode(state.session.playheadFrame, s.fps));
+    const dur = cachedSequenceDurationFrames(state.project, s);
+    setTextIfChanged(ui.durationLabel, `/ ${formatTimecode(dur, s.fps)}`);
+    if (document.activeElement !== ui.zoomSlider) {
+      const sliderValue = String(Math.round(ppfToSlider(ppf)));
+      if (ui.zoomSlider.value !== sliderValue) ui.zoomSlider.value = sliderValue;
+    }
+    syncHScroll();
+    renderPreview();
+    drawTimeline();
+    return;
+  }
   if (document.activeElement !== ui.projectName) ui.projectName.value = state.project.name;
   ui.dirtyDot.classList.toggle('dirty', store.dirty);
   ui.dirtyDot.title = store.dirty ? 'تغييرات غير محفوظة' : 'لا تغييرات غير محفوظة';
@@ -676,7 +741,7 @@ function render(opts: RenderOpts = {}): void {
   const parentBtn = document.getElementById('btn-parent-seq');
   if (parentBtn) parentBtn.hidden = sequenceStack51.length === 0;
   ui.timecode.textContent = formatTimecode(state.session.playheadFrame, s.fps);
-  const dur = sequenceDurationFrames(s);
+  const dur = cachedSequenceDurationFrames(state.project, s);
   ui.durationLabel.textContent = `/ ${formatTimecode(dur, s.fps)}`;
   // zoom slider is log-scaled between MIN_PPF..MAX_PPF via clampPpf bounds
   if (document.activeElement !== ui.zoomSlider) {
@@ -685,7 +750,6 @@ function render(opts: RenderOpts = {}): void {
   syncHScroll();
   renderPreview();
   drawTimeline();
-  if (opts.light) return; // playhead-only change (playback/scrub)
   if (!opts.skipLibrary) renderLibrary();
   updateExportSummary();
   const focusInInspector = ui.inspectorBody.contains(document.activeElement);
@@ -1392,7 +1456,7 @@ function sliderToPpf(v: number): number { return clampPpf(Math.exp(LOG_MIN + (v 
 
 function visibleFrames(): number { return ui.canvasWrap.clientWidth / ppf; }
 function maxViewStart(): number {
-  return Math.max(0, sequenceDurationFrames(seq()) + fps() * 10 - visibleFrames());
+  return Math.max(0, cachedSequenceDurationFrames(store.state.project, seq()) + fps() * 10 - visibleFrames());
 }
 function syncHScroll(): void {
   viewStartFrame = Math.min(Math.max(0, viewStartFrame), Math.max(maxViewStart(), viewStartFrame));
@@ -1780,7 +1844,7 @@ function renderLibrary(): void {
     const fontTitle = el('div', 'insp-sub',
       'خطوط — اسحب خطاً على مقطع نص لتطبيقه، أو على التايملاين لإنشاء نص به');
     ui.libraryList.append(fontTitle);
-    const families = ['Cairo', 'Tajawal', 'Amiri',
+    const families = [...['Cairo', 'Tajawal', 'Amiri', 'Almarai', 'Noto Kufi Arabic', 'Changa', 'El Messiri', 'Reem Kufi', 'Lalezar'],
       ...(store.state.project.userFonts ?? []).map((f) => f.familyName)];
     for (const family of families) {
       if (!matches(`خط ${family} font`)) continue;
@@ -1907,16 +1971,27 @@ function currentScene(): { scene: SceneEvaluation; isSource: boolean } {
   };
 }
 
+let fitPreviewKey = '';
 function fitPreviewCanvas(): void {
   const s = seq();
   const stageW = Math.max(160, ui.previewStage.clientWidth - 8);
   const stageH = Math.max(120, ui.previewStage.clientHeight - 8);
+  const effectiveQuality = previewAdaptive ? adaptivePreview52.scale : previewQuality;
+  // Smoothness: this ran on every preview frame, writing styles and
+  // reading getBoundingClientRect (forced layout) even when nothing
+  // had moved. The geometry only depends on stage size, sequence
+  // size and quality — recompute only when one of those changes.
+  const key = `${stageW}x${stageH}|${s.width}x${s.height}|${effectiveQuality}`;
+  if (key === fitPreviewKey) {
+    drawSafeArea();
+    return;
+  }
+  fitPreviewKey = key;
   const fit = Math.min(stageW / s.width, stageH / s.height);
   const cssW = Math.max(80, Math.floor(s.width * fit));
   const cssH = Math.max(45, Math.floor(s.height * fit));
   ui.programCanvas.style.width = `${cssW}px`;
   ui.programCanvas.style.height = `${cssH}px`;
-  const effectiveQuality = previewAdaptive ? adaptivePreview52.scale : previewQuality;
   const internalW = Math.max(2, Math.round(s.width * effectiveQuality / 2) * 2);
   const internalH = Math.max(2, Math.round(s.height * effectiveQuality / 2) * 2);
   compositor.resize(internalW, internalH);
@@ -1993,6 +2068,7 @@ function drawSafeArea(): void {
 }
 
 function renderPreview(): void {
+  const previewStart = performance.now();
   const { scene, isSource } = currentScene();
   if (lutHoverGrade61 && !isSource) {
     for (const layer of scene.layers) {
@@ -2001,13 +2077,14 @@ function renderPreview(): void {
   }
   const s = seq();
   const gpu53 = compositor.gpuInfo();
-  ui.previewBackend.textContent = compositor.mode === 'webgl2'
+  setTextIfChanged(ui.previewBackend, compositor.mode === 'webgl2'
     ? `WebGL2${gpu53.kind === 'hardware' ? ' · GPU' : gpu53.kind === 'software' ? ' · برمجي' : ''}`
-    : 'Canvas2D (احتياطي CPU)';
-  ui.previewBackend.title = gpu53.renderer ?? 'لا معلومات GPU';
-  ui.previewTitle.textContent = isSource
+    : 'Canvas2D (احتياطي CPU)');
+  const backendTitle = gpu53.renderer ?? 'لا معلومات GPU';
+  if (ui.previewBackend.title !== backendTitle) ui.previewBackend.title = backendTitle;
+  setTextIfChanged(ui.previewTitle, isSource
     ? `مصدر: ${selectedAsset()?.name ?? ''}`
-    : `${s.name} · ${scene.layers.length} طبقة${scene.warnings.length ? ' · تنبيه: أصول غير متصلة' : ''}`;
+    : `${s.name} · ${scene.layers.length} طبقة${scene.warnings.length ? ' · تنبيه: أصول غير متصلة' : ''}`);
   fitPreviewCanvas();
   syncTransformHandles59(isSource ? null : scene);
   tilesUi.syncOverlay(
@@ -2035,7 +2112,14 @@ function renderPreview(): void {
   });
   if (!ui.colorPanel.hidden) colorPanel.refreshScopes();
   drawMsEma = drawMsEma === 0 ? drawMs : drawMsEma * 0.85 + drawMs * 0.15;
-  if (previewAdaptive) adaptivePreview52.observe(drawMs);
+  // Adaptive quality reacts to the WHOLE preview frame (scene
+  // evaluation + pool sync + draw), not draw alone: a heavy scene
+  // evaluation used to stutter at full scale because drawMs looked
+  // fine. Only while playing — a paused/scrubbed still frame keeps
+  // full quality (stopPlayback resets the scale).
+  if (previewAdaptive && playing) {
+    adaptivePreview52.observe(performance.now() - previewStart);
+  }
   const now = performance.now();
   if (now - lastPerfUpdate > 250) {
     lastPerfUpdate = now;
@@ -2045,7 +2129,7 @@ function renderPreview(): void {
   }
   const empty = scene.layers.length === 0;
   ui.previewEmpty.hidden = !empty;
-  if (empty) {
+  if (empty && ui.previewEmpty.childElementCount === 0) {
     ui.previewEmpty.replaceChildren(
       el('div', 'big', 'لا طبقات عند المؤشر'),
       el('div', undefined, 'أضف وسائط إلى التايملاين أو حرّك المؤشر إلى مقطع.'),
@@ -2198,6 +2282,144 @@ function checkField(label: string, value: boolean, onValue: (v: boolean) => bool
  * freeze frame. Every control writes through patchClipFeatures /
  * setClipKeyframes, so all of it is undoable and announced.
  */
+
+/** Restore-63 inspector: flip, filters, exit transition, text anim,
+ *  motion63/photo-show properties, SFX anchor, group state. */
+function restore63Section(clip: Clip): HTMLElement {
+  const section = el('section', 'feature-section');
+  section.setAttribute('aria-label', 'ميزات مستعادة');
+  section.append(el('h3', undefined, 'ميزات مستعادة'));
+  const grid = el('div', 'field-grid');
+  const cur: Restore63Clip = clip.restore63 ?? {};
+  const patch63 = (label: string, next: Restore63Clip): boolean =>
+    run(label, (s) => updateClipProps(s, clip.id, {
+      restore63: Object.keys(next).length ? next : null,
+    }));
+  const set = (label: string, part: Partial<Restore63Clip>): boolean =>
+    patch63(label, { ...cur, ...part });
+  grid.append(
+    checkField('قلب أفقي', Boolean(cur.flipX),
+      (v) => set('قلب أفقي', { flipX: v || undefined })),
+    checkField('قلب عمودي', Boolean(cur.flipY),
+      (v) => set('قلب عمودي', { flipY: v || undefined })),
+    checkField('خلفية مموّهة مالئة للفراغ', Boolean(cur.blurFill),
+      (v) => set('خلفية مموّهة', { blurFill: v || undefined })),
+    selectField('فلتر مستعاد', cur.filter63 ?? '',
+      [['', 'بدون'], ['sepia', 'سيبيا'], ['negative', 'سلبي'],
+        ['recolor', 'إعادة تلوين'], ['blur-fill', 'خلفية مموّهة']],
+      (v) => set('فلتر مستعاد', {
+        filter63: (v || undefined) as Restore63Clip['filter63'],
+        ...(v === 'blur-fill' ? { blurFill: true } : {}),
+      })),
+  );
+  if (cur.filter63 === 'recolor') {
+    grid.append(numField('تدوير اللون (درجة)', cur.hueShiftDeg ?? 120, '5',
+      (v) => set('تدوير اللون', { hueShiftDeg: v })));
+  }
+  if (cur.filter63) {
+    grid.append(numField('قوة الفلتر 0–1', cur.filterAmount ?? 1, '0.05',
+      (v) => set('قوة الفلتر', { filterAmount: Math.max(0, Math.min(1, v)) })));
+  }
+  grid.append(selectField('حركة نص مستعادة', cur.textAnim63 ?? '',
+    [['', 'بدون'], ...TEXT_ANIM63_CATALOG.map(
+      (a): [string, string] => [a.id, `${a.nameAr} · ${a.category}`])],
+    (v) => set('حركة نص مستعادة', {
+      textAnim63: (v || undefined) as Restore63Clip['textAnim63'],
+    })));
+  const out = cur.transitionOut;
+  grid.append(selectField('انتقال الخروج', out?.type ?? '',
+    [['', 'بدون'], ['cross-dissolve', 'تلاشٍ متقاطع'], ['fade-black', 'لأسود'],
+      ['fade-white', 'لأبيض'], ['wipe', 'مسح'], ['slide', 'انزلاق'],
+      ['zoom', 'زوم'], ['blur-dissolve', 'ذوبان ضبابي'], ['flash', 'وميض']],
+    (v) => set('انتقال الخروج', {
+      transitionOut: v ? {
+        type: v, durationFrames: out?.durationFrames ?? Math.round(fps() * 0.6),
+        direction: out?.direction ?? 'left',
+      } : undefined,
+    })));
+  if (out) {
+    grid.append(numField('مدة انتقال الخروج (إطار)', out.durationFrames, '1',
+      (v) => set('مدة انتقال الخروج', {
+        transitionOut: { ...out, durationFrames: Math.max(1, Math.round(v)) },
+      })));
+  }
+  if (cur.transitionLayer) {
+    const tl = cur.transitionLayer;
+    grid.append(
+      selectField('نوع طبقة الانتقال', tl.type,
+        TRANSITION_LAYER_TYPES63.map((t): [string, string] => [t.id, t.nameAr]),
+        (v) => set('طبقة انتقال', { transitionLayer: { ...tl, type: v } })),
+      colorField('لون طبقة الانتقال', tl.color,
+        (v) => set('لون طبقة انتقال', { transitionLayer: { ...tl, color: v } })),
+    );
+  }
+  if (cur.motion63) {
+    const m = cur.motion63;
+    const setM = (label: string, part: Partial<typeof m>): boolean =>
+      set(label, { motion63: { ...m, ...part } });
+    const titleWrap = el('div', 'field wide');
+    const titleInput = el('input');
+    titleInput.value = m.title;
+    titleInput.setAttribute('aria-label', 'عنوان عنصر الموشن');
+    titleInput.addEventListener('change', () => {
+      setM('عنوان موشن', { title: titleInput.value });
+      window.setTimeout(() => render(), 0);
+    });
+    titleWrap.append(el('label', undefined, 'العنوان'), titleInput);
+    grid.append(titleWrap);
+    if (m.kind === 'ticker') {
+      const textWrap = el('div', 'field wide');
+      const area = el('textarea');
+      area.rows = 2; area.value = m.text;
+      area.setAttribute('aria-label', 'نص شريط الأخبار');
+      area.addEventListener('change', () => {
+        setM('نص الشريط', { text: area.value });
+        window.setTimeout(() => render(), 0);
+      });
+      textWrap.append(el('label', undefined, 'نص الشريط'), area);
+      grid.append(textWrap);
+    }
+    grid.append(
+      numField(m.kind === 'ecg' ? 'النبض BPM' : 'القيمة', m.value, '1',
+        (v) => setM('قيمة موشن', { value: v })),
+      numField('السرعة', m.speed, '0.1', (v) => setM('سرعة موشن', { speed: v })),
+      numField('حجم الخط', m.fontSize, '1', (v) => setM('خط موشن', { fontSize: v })),
+      colorField('اللون الأساسي', m.color, (v) => setM('لون موشن', { color: v })),
+      colorField('اللون الثانوي', m.secondaryColor,
+        (v) => setM('لون موشن ثانوي', { secondaryColor: v })),
+      colorField('لون الخلفية', m.backgroundColor,
+        (v) => setM('خلفية موشن', { backgroundColor: v })),
+      numField('شفافية الخلفية', m.backgroundOpacity, '0.05',
+        (v) => setM('شفافية خلفية موشن', { backgroundOpacity: v })),
+    );
+    if (m.kind === 'map-arrow') {
+      grid.append(numField('زاوية السهم', m.angleDeg, '5',
+        (v) => setM('زاوية سهم', { angleDeg: v })));
+    }
+  }
+  if (cur.photoShow) {
+    const show = cur.photoShow;
+    grid.append(
+      numField('سرعة عرض الصور', show.speed, '0.1',
+        (v) => set('سرعة عرض صور', { photoShow: { ...show, speed: v } })),
+      colorField('خلفية عرض الصور', show.backgroundColor,
+        (v) => set('خلفية عرض صور', { photoShow: { ...show, backgroundColor: v } })),
+      el('div', 'insp-sub', `${show.assetIds.length} صورة في العرض`),
+    );
+  }
+  if (clip.kind === 'sfx') {
+    grid.append(el('div', 'insp-sub',
+      cur.sfxAnchorClipId
+        ? 'مرتبط ببداية عنصر/انتقال — يتحرك معه عند نقله من المكتبة'
+        : 'مؤثر صوتي مولّد — يعمل في المعاينة والتصدير'));
+  }
+  if (cur.groupId) {
+    grid.append(el('div', 'insp-sub', 'ضمن مجموعة (Ctrl+Shift+G لفك التجميع)'));
+  }
+  section.append(grid);
+  return section;
+}
+
 function clipFeatureSection(clip: Clip, localFrame: number): HTMLElement {
   const section = el('section', 'feature-section');
   section.setAttribute('aria-label', 'التفعيل والقناع والتلاشي والتجميد');
@@ -3428,7 +3650,7 @@ function renderInspector(): void {
     const kindAr = {
       media: 'مقطع وسائط', sequence: 'تسلسل متداخل', adjustment: 'طبقة تعديل',
       caption: 'كابشن', text: 'نص', shape: 'شكل', background: 'خلفية', motion: 'عنصر موشن', vfx: 'مؤثر بصري', vector: 'شكل متجهي', particles: 'جسيمات/إضاءة',
-      tiles: 'مؤلّف بلاطات',
+      tiles: 'مؤلّف بلاطات', sfx: 'مؤثر صوتي',
     }[clip.kind];
     body.append(
       el('div', 'insp-title', clip.name),
@@ -3673,12 +3895,12 @@ function renderInspector(): void {
       grid.append(textWrap);
       grid.append(
         selectField('الخط', st.fontFamily,
-          [['Cairo', 'Cairo'], ['Tajawal', 'Tajawal'], ['Amiri', 'Amiri'],
+          [...['Cairo', 'Tajawal', 'Amiri', 'Almarai', 'Noto Kufi Arabic', 'Changa', 'El Messiri', 'Reem Kufi', 'Lalezar'].map((f): [string, string] => [f, f]),
             ...(store.state.project.userFonts ?? []).map(
               (f): [string, string] => [f.familyName, `${f.familyName} (مستخدم)`])],
           (v) => patch('خط النص', 'font', { textStyle: { fontFamily: v as TextStyle['fontFamily'] } })),
-        selectField('الوزن', String(st.fontWeight), [['400', 'عادي'], ['700', 'عريض']],
-          (v) => patch('وزن الخط', 'weight', { textStyle: { fontWeight: Number(v) as 400 | 700 } })),
+        selectField('الوزن', String(st.fontWeight), [['400', 'عادي 400'], ['500', 'متوسط 500'], ['700', 'عريض 700'], ['800', 'أعرض 800'], ['900', 'أسود 900']],
+          (v) => patch('وزن الخط', 'weight', { textStyle: { fontWeight: Number(v) as 400 | 500 | 700 | 800 | 900 } })),
         animNum('حجم الخط', 'fontSize', null, animated.textStyle?.fontSize ?? st.fontSize, '1', (v) => ({ textStyle: { fontSize: v } })),
         animColor('لون النص', animated.textStyle?.color ?? st.color, (v) => ({ textStyle: { color: v } })),
         selectField('الاتجاه', st.direction, [['rtl', 'عربي RTL'], ['ltr', 'لاتيني LTR']],
@@ -3788,6 +4010,7 @@ function renderInspector(): void {
       motion: `${anim59.in.preset} / ${anim59.out.preset}`,
     }));
     body.append(clipFeatureSection(clip, localFrame));
+    body.append(restore63Section(clip));
     body.append(features51.inspectorSection(clip));
     const tilesSection = tilesUi.inspectorSection(clip);
     if (tilesSection) body.append(tilesSection);
@@ -4160,7 +4383,7 @@ function drawTimeline(): void {
   // in/out range shading
   if (session.inFrame !== null || session.outFrame !== null) {
     const from = x(session.inFrame ?? 0);
-    const to = x(session.outFrame ?? sequenceDurationFrames(s));
+    const to = x(session.outFrame ?? cachedSequenceDurationFrames(store.state.project, s));
     ctx.fillStyle = 'rgba(79,140,255,0.13)';
     ctx.fillRect(Math.max(0, from), RULER_H, Math.min(width, to) - Math.max(0, from), height - RULER_H);
   }
@@ -4188,9 +4411,31 @@ function drawTimeline(): void {
 
   // clips
   const selection = new Set(session.selection);
+  // Clip gradients depend only on (colours, row top, row height):
+  // cache them per draw instead of allocating one per visible clip
+  // per frame (hundreds when zoomed out on a large project).
+  const gradientCache = new Map<string, CanvasGradient>();
+  const viewEndFrame = viewStartFrame + width / ppf;
   s.tracks.forEach((track, i) => {
     const top = trackTop(i);
-    for (const clip of track.clips) {
+    // Clips are stored sorted by startFrame (validateProject sorts
+    // and rejects overlaps), so binary-search the first clip that
+    // can be visible and stop at the first past the right edge
+    // instead of scanning every clip on every frame.
+    const sorted = track.clips.length < 2
+      || track.clips[0]!.startFrame <= track.clips[track.clips.length - 1]!.startFrame;
+    let lo = 0;
+    if (sorted) {
+      let hi = track.clips.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (clipEndFrame(track.clips[mid]!) <= viewStartFrame) lo = mid + 1;
+        else hi = mid;
+      }
+    }
+    for (let ci = lo; ci < track.clips.length; ci++) {
+      const clip = track.clips[ci]!;
+      if (sorted && clip.startFrame > viewEndFrame) break;
       const cx = x(clip.startFrame);
       const cw = Math.max(2, clipDurationFrames(clip) * ppf);
       if (cx + cw < 0 || cx > width) continue;
@@ -4201,9 +4446,14 @@ function drawTimeline(): void {
       ctx.globalAlpha = disabled ? 0.35
         : track.hidden ? 0.35 : track.muted ? 0.6 : 1;
       const grad55 = clipGradient55(clip.kind, assetOfClip(clip)?.kind);
-      const fill55 = ctx.createLinearGradient(cx, cy, cx, cy + ch);
-      fill55.addColorStop(0, grad55.top);
-      fill55.addColorStop(1, grad55.bottom);
+      const gradKey = `${grad55.top}|${grad55.bottom}|${cy}|${ch}`;
+      let fill55 = gradientCache.get(gradKey);
+      if (!fill55) {
+        fill55 = ctx.createLinearGradient(0, cy, 0, cy + ch);
+        fill55.addColorStop(0, grad55.top);
+        fill55.addColorStop(1, grad55.bottom);
+        gradientCache.set(gradKey, fill55);
+      }
       ctx.fillStyle = fill55;
       ctx.beginPath();
       ctx.roundRect(cx, cy, cw, ch, 5);
@@ -4577,6 +4827,8 @@ interface DragState {
   /** 5.9 group drag: layer delta applied to every selected clip. */
   trackDelta59?: number;
   origTrackId: string;
+  /** Snap edges, built once per drag (was rebuilt+sorted per move). */
+  edgeIndex?: ReturnType<typeof buildEdgeIndex>;
 }
 let drag: DragState | null = null;
 let scrubbing = false;
@@ -4637,7 +4889,12 @@ ui.canvas.addEventListener('pointerdown', (ev) => {
     render();
     return;
   }
-  if (!selection.includes(clip.id)) store.setSession({ selection: [clip.id] });
+  if (!selection.includes(clip.id)) {
+    // Restore-63: clicking a grouped clip selects its whole group.
+    store.setSession({
+      selection: expandGroupSelection63(store.state, [clip.id]),
+    });
+  }
   selectedAssetId = null;
   // Clip body: playhead jumps to the press point and properties show
   // at once; the drag below (move/trim/slip/slide) then owns the
@@ -4724,6 +4981,38 @@ ui.canvas.addEventListener('pointermove', (ev) => {
     return;
   }
 
+  scheduleDragMove(x, y);
+});
+
+// Smoothness: pointermove can fire far faster than the display
+// refresh (high-rate mice, synthetic bursts); each drag move clones
+// + validates the document and re-renders, so processing every raw
+// event made dragging lag behind the pointer. Coalesce to one
+// update per animation frame with the latest position; the final
+// position is flushed synchronously on pointerup (endDrag), so the
+// committed result is identical.
+let pendingDragMove: { x: number; y: number } | null = null;
+let dragMoveRaf = 0;
+function scheduleDragMove(x: number, y: number): void {
+  pendingDragMove = { x, y };
+  if (dragMoveRaf) return;
+  dragMoveRaf = requestAnimationFrame(() => {
+    dragMoveRaf = 0;
+    const pending = pendingDragMove;
+    pendingDragMove = null;
+    if (pending && drag) applyDragMove(pending.x, pending.y);
+  });
+}
+function flushDragMove(): void {
+  if (dragMoveRaf) cancelAnimationFrame(dragMoveRaf);
+  dragMoveRaf = 0;
+  const pending = pendingDragMove;
+  pendingDragMove = null;
+  if (pending && drag) applyDragMove(pending.x, pending.y);
+}
+
+function applyDragMove(x: number, y: number): void {
+  if (!drag) return;
   let delta = Math.round((x - drag.startX) / ppf);
   snapIndicatorFrame = null;
   if (snapEnabled && drag.mode !== 'slip') {
@@ -4731,7 +5020,8 @@ ui.canvas.addEventListener('pointermove', (ev) => {
     const anchor = drag.mode === 'move' || drag.mode === 'slide'
       ? drag.origStart
       : drag.edge === 'start' ? drag.origStart : drag.origEnd;
-    const index = buildEdgeIndex(store.state, new Set(drag.ids));
+    drag.edgeIndex ??= buildEdgeIndex(store.state, new Set(drag.ids));
+    const index = drag.edgeIndex;
     const snapped = snapFrame(anchor + delta, index, SNAP_PX / ppf);
     if (snapped.snappedTo !== null) {
       delta = snapped.frame - anchor;
@@ -4783,11 +5073,15 @@ ui.canvas.addEventListener('pointermove', (ev) => {
     // preview from the transaction and tell the user why.
     setStatus(errText(e), true);
   }
-  render({ skipLibrary: true });
-});
+  // Inspector values refresh on commit (endDrag full render);
+  // rebuilding its whole DOM per pointermove was the largest single
+  // drag cost on a small project (~26ms/move measured).
+  render({ skipLibrary: true, skipInspector: true });
+}
 
 function endDrag(commit: boolean): void {
   if (!drag) return;
+  flushDragMove();
   if (commit) store.commitTransaction();
   else store.cancelTransaction();
   drag = null;
@@ -4897,7 +5191,7 @@ ui.hScroll.addEventListener('input', () => {
 
 function zoomFit(): void {
   const width = ui.canvasWrap.clientWidth;
-  const dur = Math.max(sequenceDurationFrames(seq()), fps() * 10);
+  const dur = Math.max(cachedSequenceDurationFrames(store.state.project, seq()), fps() * 10);
   ppf = clampPpf(width / dur);
   viewStartFrame = 0;
   render({ light: true });
@@ -5272,7 +5566,7 @@ window.addEventListener('drop', (ev) => {
 function playbackEnd(): number {
   const session = store.state.session;
   if (session.outFrame !== null) return session.outFrame;
-  const dur = sequenceDurationFrames(seq());
+  const dur = cachedSequenceDurationFrames(store.state.project, seq());
   if (dur > 0) return dur;
   const asset = selectedAsset();
   if (asset?.probe.durationSec) return Math.floor(asset.probe.durationSec * fps());
@@ -5284,6 +5578,11 @@ function stopPlayback(): void {
   sourcePlaying = false;
   cancelAnimationFrame(rafId);
   pool.pauseAll();
+  // Adaptive preview may have stepped down during playback; the
+  // paused still frame is what the user inspects, so restore full
+  // quality immediately instead of leaving it soft until headroom
+  // frames accumulate. Playback re-adapts from full each start.
+  if (previewAdaptive) adaptivePreview52.reset();
   render({ light: true });
 }
 
@@ -5343,7 +5642,18 @@ function togglePlay(): void {
         return;
       }
     }
+    const prevFrame63 = store.state.session.playheadFrame;
     store.setSession({ playheadFrame: Math.floor(playheadFloat) });
+    // Restore-63: trigger SFX clips whose start the playhead crosses.
+    for (const track of seq().tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind === 'sfx' && clip.restore63?.sfxId
+          && clip.startFrame > prevFrame63
+          && clip.startFrame <= Math.floor(playheadFloat)) {
+          features52.previewSfx63(clip.restore63.sfxId);
+        }
+      }
+    }
     render({ light: true }); // drawProgram syncs decoders + audio
     rafId = requestAnimationFrame(tick);
   };
@@ -5474,6 +5784,15 @@ function mergeAssets(incoming: MediaAsset[]): void {
   selectedAssetId = incoming[0]!.id;
   store.setSession({ selection: [] });
   render();
+  // Restore-63: warn + auto-proxy for HEVC/4K that preview may not decode.
+  for (const asset of incoming) {
+    if (asset.kind !== 'video' || asset.state !== 'online') continue;
+    const risk = decodeRisk63(asset.probe);
+    if (risk.risky) {
+      setStatus(`«${asset.name}»: ${risk.reasonAr}`);
+      if (risk.autoProxy && yous) void ensureProxy(asset.id);
+    }
+  }
 }
 
 async function importFiles(files: File[]): Promise<void> {
@@ -5516,6 +5835,33 @@ async function relink(assetId: string): Promise<void> {
     render();
   } catch (e) {
     setStatus(`فشلت إعادة الربط: ${errText(e)}`, true);
+  }
+}
+
+async function relinkFolder63(): Promise<void> {
+  if (!yous) { setStatus('إعادة الربط الجماعية تحتاج تطبيق Electron', true); return; }
+  try {
+    const result = await yous.relinkFolder();
+    if (result.canceled) return;
+    if (result.assets.length) {
+      run(`إعادة ربط جماعية (${result.assets.length})`, (s) => ({
+        ...s,
+        project: validateProject({
+          ...clone(s.project),
+          mediaPool: s.project.mediaPool.map((a) =>
+            result.assets.find((x) => x.id === a.id) ?? a),
+        }),
+      }));
+      pool.clear();
+    }
+    setStatus(result.assets.length
+      ? `أُعيد ربط ${result.assets.length} وسيطاً بالبصمة`
+        + (result.errors.length ? ` · ${result.errors.join(' · ')}` : '')
+      : (result.errors.join(' · ') || 'لا وسائط مفقودة لإعادة ربطها'),
+    result.assets.length === 0 && result.errors.length > 0);
+    render();
+  } catch (e) {
+    setStatus(`فشلت إعادة الربط الجماعية: ${errText(e)}`, true);
   }
 }
 
@@ -5811,6 +6157,15 @@ const JOB_STATE_AR: Record<ExportJobInfo['state'], string> = {
   failed: 'فشل', canceled: 'أُلغي',
 };
 
+let exportJobsRenderTimer = 0;
+function scheduleRenderExportJobs(): void {
+  if (exportJobsRenderTimer) return;
+  exportJobsRenderTimer = window.setTimeout(() => {
+    exportJobsRenderTimer = 0;
+    renderExportJobs();
+  }, 200);
+}
+
 function renderExportJobs(): void {
   ui.exportJobs.replaceChildren();
   if (exportJobs.size === 0) {
@@ -5971,6 +6326,7 @@ async function streamExport(jobId: string): Promise<void> {
     });
     const cancelSource = new CancellationSource52();
     let streamed = 0;
+    let lastYield = performance.now();
     // 5.8: one reused frame buffer for the whole export (no per-frame
     // full-frame copy; the IPC send is awaited before reuse).
     const frameBuffer58 = new Uint8ClampedArray(pending.width * pending.height * 4);
@@ -5997,9 +6353,17 @@ async function streamExport(jobId: string): Promise<void> {
       await yous.exportFrame(jobId, i,
         new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
       streamed += 1;
+      // Keep the UI responsive during export: yield to the event
+      // loop whenever ~12ms of frame work has accumulated, so
+      // clicks/keys/cancel are never stuck behind a long chunk.
+      if (performance.now() - lastYield > 12) {
+        lastYield = performance.now();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
       }
       void streamed;
       await new Promise((resolve) => setTimeout(resolve, 0));
+      lastYield = performance.now();
     }
     const info = await yous.finishExport(jobId);
     exportJobs.set(jobId, info);
@@ -6918,7 +7282,7 @@ function startMotionPathDrag61(
     } catch (e) {
       setStatus(errText(e), true);
     }
-    render({ skipLibrary: true });
+    render({ skipLibrary: true, skipInspector: true }); // values refresh on commit
   };
   const finish = (commit: boolean): void => {
     window.removeEventListener('pointermove', onMove);
@@ -7054,7 +7418,7 @@ function startTransformDrag59(handle: HandleId59, ev: PointerEvent): void {
     } catch (e) {
       setStatus(errText(e), true);
     }
-    render({ skipLibrary: true });
+    render({ skipLibrary: true, skipInspector: true }); // values refresh on commit
   };
   const onUp = (): void => {
     window.removeEventListener('pointermove', onMove);
@@ -7470,6 +7834,7 @@ const commandHandlers: Record<string, () => void> = {
   'project.saveAs': () => void saveProject(true),
   'project.import': () => void importDialog(),
   'project.exportOpen': () => toggleExportPanel(true),
+  'project.exportStart': () => void queueExport(),
   'project.settings': () => openProjectSettings59(projectBulkHost59),
   'edit.undo': () => {
     if (store.undo()) { setStatus('تراجع'); announce('تراجع'); render(); }
@@ -7601,12 +7966,56 @@ const commandHandlers: Record<string, () => void> = {
   'clip.compound': () => features51.makeCompound(),
   'clip.openCompound': () => features51.openCompound(),
   'clip.crossfade': () => features51.crossfadeSelected(),
+  'clip.addText': () => addTextPreset('free'),
   'library.elements': () => { openLibrarySection59('elements'); render(); },
   'library.layouts': () => { openLibrarySection59('layouts'); render(); },
   'library.animations': () => { openLibrarySection59('animations'); render(); },
   'library.transitions': () => { openLibrarySection59('transitions51'); render(); },
   'library.openverse': () => features51.openOpenverseModal(),
   'library.importFont': () => void features51.importFont(),
+  'edit.group63': () => {
+    const ids = store.state.session.selection;
+    if (ids.length < 2) { setStatus('حدّد عنصرين على الأقل للتجميع', true); return; }
+    run('تجميع المحدد', (s) => groupClips63(s, ids));
+  },
+  'edit.ungroup63': () => run('فك التجميع',
+    (s) => ungroupClips63(s, s.session.selection)),
+  'clip.trimStartToPlayhead63': () => {
+    const id = store.state.session.selection[0];
+    if (!id) { setStatus('حدّد مقطعاً أولاً', true); return; }
+    run('قص البداية إلى المؤشر',
+      (s) => trimClipToPlayhead63(s, id, 'start', s.session.playheadFrame));
+  },
+  'clip.trimEndToPlayhead63': () => {
+    const id = store.state.session.selection[0];
+    if (!id) { setStatus('حدّد مقطعاً أولاً', true); return; }
+    run('قص النهاية إلى المؤشر',
+      (s) => trimClipToPlayhead63(s, id, 'end', s.session.playheadFrame));
+  },
+  'clip.flipX63': () => {
+    const id = store.state.session.selection[0];
+    if (id) run('قلب أفقي', (s) => flipClip63(s, id, 'x'));
+  },
+  'clip.flipY63': () => {
+    const id = store.state.session.selection[0];
+    if (id) run('قلب عمودي', (s) => flipClip63(s, id, 'y'));
+  },
+  'asset.delete63': () => {
+    if (!selectedAssetId) { setStatus('حدّد أصلاً في المكتبة أولاً', true); return; }
+    const assetId = selectedAssetId;
+    if (!run('حذف أصل من المكتبة', (s) => deleteAsset63(s, assetId, false))) {
+      if (window.confirm('الأصل مستخدم في مقاطع. حذف الأصل مع مقاطعه؟')) {
+        if (run('حذف أصل ومقاطعه', (s) => deleteAsset63(s, assetId, true))) {
+          selectedAssetId = null;
+          setStatus('حُذف الأصل ومقاطعه من المكتبة والتايملاين');
+        }
+      }
+    } else {
+      selectedAssetId = null;
+      setStatus('حُذف الأصل من مكتبة الوسائط');
+    }
+  },
+  'asset.relinkFolder63': () => void relinkFolder63(),
   'app.clearProxyCache': () => void clearProxyCache(),
 };
 
@@ -7749,6 +8158,11 @@ const libraryHost: Library54Host = {
     runAndSelect59(`إضافة «${asset.name}»`, (s) => addAssetToTimeline(s, asset.id));
   },
   relinkAsset: (assetId) => { void relink(assetId); },
+  deleteAsset63: (assetId) => {
+    selectedAssetId = assetId;
+    executeCommand('asset.delete63');
+  },
+  relinkFolder63: () => executeCommand('asset.relinkFolder63'),
   ensureProxy: (assetId) => { void ensureProxy(assetId); },
   cancelProxy: (assetId) => {
     void yous?.cancelProxy(assetId).catch((e) => setStatus(errText(e), true));
@@ -7826,10 +8240,21 @@ const startHost: StartScreenHost = {
       startScreen54?.hide();
       return;
     }
-    // No open-by-path IPC exists in 5.3: the real file dialog opens so the
-    // user picks the project file (its name is shown on the card).
-    setStatus(`اختر ملف «${entry.fileName}» من حوار الفتح`);
-    void openProject();
+    // Restore-63: open directly by the path main recorded for this project.
+    void (async () => {
+      if (yous) {
+        try {
+          const result = await yous.openRecentProject(entry.projectId);
+          if (!result.canceled && result.project) {
+            currentProjectFileName = result.fileName ?? entry.fileName;
+            loadProject(result.project, `فُتح ${result.fileName ?? entry.fileName}`);
+            return;
+          }
+        } catch { /* fall through to dialog */ }
+      }
+      setStatus(`اختر ملف «${entry.fileName}» من حوار الفتح`);
+      void openProject();
+    })();
   },
   removeRecentEntry: (projectId) => startScreen54?.removeRecent(projectId, localStorage),
   clearRecents: () => startScreen54?.clearRecents(localStorage),
@@ -7889,7 +8314,16 @@ document.getElementById('library-panel')?.addEventListener('keydown', (ev) => {
   ev.preventDefault();
   closeLibrarySection59();
 });
-ui.librarySearch.addEventListener('input', () => renderLibrary());
+// Search typing coalesces to one library render per frame: fast
+// typing used to rebuild the section synchronously per keystroke.
+let librarySearchRaf = 0;
+ui.librarySearch.addEventListener('input', () => {
+  if (librarySearchRaf) return;
+  librarySearchRaf = requestAnimationFrame(() => {
+    librarySearchRaf = 0;
+    renderLibrary();
+  });
+});
 ui.libraryCategory.addEventListener('change', () => renderLibrary());
 
 
@@ -8046,7 +8480,8 @@ ui.projectName.addEventListener('change', () => window.setTimeout(() => render()
 window.addEventListener('keydown', (ev) => {
   if (settingsPanel.capturing) return; // capture listener owns this press
   const target = ev.target as HTMLElement;
-  const inField = !!target.closest('input, textarea, select, [contenteditable="true"]');
+  const inField = target instanceof Element
+    && !!target.closest('input, textarea, select, [contenteditable="true"]');
   const mod = ev.ctrlKey || ev.metaKey;
 
   if (ev.key === 'Escape') {
@@ -8114,8 +8549,10 @@ if (!yous) {
     renderLibrary();
   });
   yous.onExportUpdate((info) => {
+    const prev = exportJobs.get(info.id);
     exportJobs.set(info.id, info);
-    renderExportJobs();
+    if (!prev || prev.state !== info.state) renderExportJobs();
+    else scheduleRenderExportJobs();
   });
   yous.onExportReady((jobId) => {
     if (pendingExports.has(jobId)) void streamExport(jobId);
@@ -9362,6 +9799,109 @@ if (new URLSearchParams(window.location.search).has('smoke')) {
      *  tile controls, Canvas2D vs WebGL2 (SwiftShader here) tile diff,
      *  16/25-tile frame times with tile cache off/on, circular handles,
      *  and real 2K/4K + multi-tile-audio exports probed by main. */
+
+    /** Restore-63 verification (smoke only, YOUS_RESTORE63_DIR): apply one
+     *  item of every restored category through the real library-drop path,
+     *  check scene/audio evaluation, then export a real MP4 with SFX. */
+    async stage63(): Promise<Record<string, unknown>> {
+      const out: Record<string, unknown> = {};
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      document.querySelectorAll('.modal51-backdrop').forEach((n) => n.remove());
+      document.querySelectorAll('[class*="tour"], [class*="onboarding"], .chapters-overlay')
+        .forEach((n) => { if (n instanceof HTMLElement) n.remove(); });
+      const project = makeProject('restore63');
+      const sequence = project.sequences[0]!;
+      sequence.width = 640; sequence.height = 360;
+      sequence.fps = { num: 30, den: 1 };
+      const imgAssets: MediaAsset[] = [0, 1, 2, 3].map((i) => ({
+        id: newId(), name: `photo-${i}.png`, kind: 'image', state: 'online',
+        size: 1000, mtimeMs: 1700000000000, contentHash: 'b'.repeat(64),
+        probe: { width: 640, height: 360 },
+      }));
+      project.mediaPool.push(...imgAssets);
+      store.load({ project, session: makeSession(project) });
+      selectedAssetId = null;
+      let state = addElementClip(store.state, {
+        kind: 'background', name: 'خلفية', sourceIn: 0, sourceOut: 90,
+        background: { type: 'gradient', color1: '#0f172a', color2: '#2563eb', angle: 135 },
+      }).state;
+      const text = addElementClip(state, {
+        kind: 'text', name: 'عنوان', text: 'استعادة الميزات',
+        sourceIn: 0, sourceOut: 90,
+        textStyle: { ...defaultTextStyle(), fontFamily: 'Almarai', fontWeight: 800, fontSize: 54 },
+      });
+      state = text.state;
+      store.load(state);
+      render();
+      await wait(150);
+      const apply = (id: string, frame: number, target?: string): boolean => {
+        const item = features52.browserItemById59(id);
+        if (!item) return false;
+        const ok = features52.applyBrowserItemAtDrop59(item, frame, undefined, target);
+        render();
+        return ok;
+      };
+      const clips = () => seq().tracks.flatMap((t) => t.clips);
+      out.sfx = apply('sfx63:whoosh', 5, text.clipId);
+      out.motionTicker = apply('motion63:ticker', 0);
+      out.motionGauge = apply('motion63:gauge', 0);
+      out.photo = apply('photo63:carousel', 0);
+      out.textAnim = apply('anim63:word-colors', 0, text.clipId);
+      out.vfx = apply('vfx63:sparks', 0);
+      out.geo = apply('geo63:star5', 0);
+      out.social = apply('social63:camera', 0);
+      out.filter = apply('filter63:sepia', 0, text.clipId);
+      out.transitionOut = apply('trout63:cross-dissolve', 0, text.clipId);
+      out.transitionLayer = apply('trlayer63:flash', 40);
+      await wait(200);
+      render();
+      const all = clips();
+      out.clipCount = all.length;
+      out.clipSpans = all.map((c) => [c.kind, c.startFrame, c.sourceOut - c.sourceIn]);
+      out.kinds = [...new Set(all.map((c) => c.kind))];
+      out.sfxClip = all.some((c) => c.kind === 'sfx' && c.restore63?.sfxId === 'whoosh');
+      out.motionClips = all.filter((c) => c.restore63?.motion63).length;
+      out.photoClip = all.some((c) => c.restore63?.photoShow?.style === 'carousel');
+      out.textAnimClip = all.some((c) => c.restore63?.textAnim63 === 'word-colors');
+      out.transitionOutClip = all.some((c) => c.restore63?.transitionOut);
+      out.transitionLayerClip = all.some((c) => c.restore63?.transitionLayer);
+      const scene = evaluateScene(store.state.project, seq().id, 45);
+      out.sceneLayers = scene.layers.length;
+      out.sceneKinds = [...new Set(scene.layers.map((l) => l.kind))];
+      const segments = collectAudioSegments(store.state.project, seq().id, 0, 90);
+      out.audioSegments = segments.length;
+      out.sfxSegment = segments.some((sg) => sg.sfxId === 'whoosh');
+      // Undo/redo round-trip on the last apply.
+      executeCommand('edit.undo');
+      const afterUndo = clips().length;
+      executeCommand('edit.redo');
+      out.undoRedo = afterUndo === all.length - 1 && clips().length === all.length;
+      // Real export (destination fixed by GOLDEN_DIR in main smoke).
+      ui.exportFormat.value = 'mp4';
+      ui.exportAudio.checked = true;
+      exportWarningsConfirmed = true;
+      await queueExport();
+      let jobState = 'none';
+      for (let i = 0; i < 120; i++) {
+        await wait(1000);
+        const jobs = yous ? await yous.listExports() : [];
+        const job = jobs[jobs.length - 1];
+        jobState = job?.state ?? 'none';
+        if (jobState === 'done' || jobState === 'failed' || jobState === 'canceled') {
+          out.exportSummary = job?.summary ?? null;
+          out.exportError = job?.error ?? null;
+          break;
+        }
+      }
+      out.exportState = jobState;
+      setPlayhead(120);
+      render();
+      await wait(300);
+      out.ok = Boolean(out.sfx && out.motionTicker && out.photo && out.textAnim
+        && out.vfx && out.geo && out.social && out.sfxClip && out.sfxSegment
+        && out.transitionLayerClip && jobState === 'done');
+      return out;
+    },
     async stagePriorities(assets: MediaAsset[]): Promise<Record<string, unknown>> {
       const out: Record<string, unknown> = {};
       const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

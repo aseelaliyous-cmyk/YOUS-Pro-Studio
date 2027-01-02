@@ -70,6 +70,8 @@ export class MotionPanel {
   private direction: 'forward' | 'backward' = 'forward';
   private smoothing = 5;
   private useScale = true;
+  private useRotation = false;
+  private correctRotation = true;
   private stabStrength = 1;
   private stabSmoothing = 15;
   private stabCropZoom = 1.08;
@@ -1052,6 +1054,8 @@ export class MotionPanel {
       row.append(
         checkInput('التثبيت مفعّل', clip.stabilization.enabled,
           (v) => applySettings({ enabled: v })),
+        checkInput('تصحيح دوران الكاميرا', clip.stabilization.correctRotation ?? false,
+          (v) => applySettings({ correctRotation: v })),
         panelButton('إزالة التثبيت', 'حذف تحليل التثبيت من المقطع', () => {
           const id = clip.stabilization!.analysisId;
           this.host.run('إزالة التثبيت', (s) => removeStabilizationAnalysis(s, id));
@@ -1090,6 +1094,8 @@ export class MotionPanel {
           frame: clip.startFrame + point.frameOffset,
           dx: point.dx * rect.w, dy: point.dy * rect.h,
           confidence: point.confidence, sceneCut: point.sceneCut,
+          ...(point.rotationDeg !== undefined
+            ? { rotationDeg: point.rotationDeg } : {}),
         })),
         jitterBefore: result.jitterBefore, jitterAfter: result.jitterAfter,
         createdAt: new Date().toISOString(),
@@ -1098,6 +1104,7 @@ export class MotionPanel {
         analysisId: analysis.id, enabled: true,
         strength: this.stabStrength, smoothing: this.stabSmoothing,
         cropZoom: this.stabCropZoom,
+        correctRotation: this.correctRotation,
       };
       this.host.run('حفظ تحليل التثبيت', (s) =>
         setClipStabilization(addStabilizationAnalysis(s, analysis), clip.id, settings));
@@ -1121,8 +1128,11 @@ export class MotionPanel {
       return wrap;
     }
     const controls = el('div', 'panel-actions');
-    controls.append(checkInput('ربط المقياس أيضاً', this.useScale,
-      (v) => { this.useScale = v; }));
+    controls.append(
+      checkInput('ربط المقياس أيضاً', this.useScale,
+        (v) => { this.useScale = v; }),
+      checkInput('ربط دوران التتبع', this.useRotation,
+        (v) => { this.useRotation = v; }));
     wrap.append(controls);
     for (const analysis of seq.trackingAnalyses) {
       const lost = analysis.points.filter((p) => p.lost).length;
@@ -1146,7 +1156,7 @@ export class MotionPanel {
               trackId: analysis.id,
               offsetX: animated.transform.x - (point.x - seq.width / 2),
               offsetY: animated.transform.y - (point.y - seq.height / 2),
-              useScale: this.useScale, useRotation: false,
+              useScale: this.useScale, useRotation: this.useRotation,
               baseScale: animated.transform.scale / Math.max(0.001, point.scale),
               baseRotation: animated.transform.rotation,
             }));
@@ -1174,7 +1184,7 @@ export class MotionPanel {
       wrap.append(row);
     }
     wrap.append(el('div', 'hint',
-      'الدوران لا يُقاس في تتبع القالب الحالي، لذا الربط للموضع والمقياس فقط.'));
+      'يُقاس دوران القالب بمطابقة الزوايا؛ فعّل «ربط دوران التتبع» ليتبع العنصر دوران الهدف.'));
     return wrap;
   }
 }

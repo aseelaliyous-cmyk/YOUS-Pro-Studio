@@ -9,7 +9,7 @@ export const MAX_IMPORT_FILES = 200;
 
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.mpg', '.mpeg', '.ts', '.mts', '.wmv']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.ogg', '.opus', '.flac', '.aiff', '.aif', '.wma']);
-const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.avif']);
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.heic', '.heif']);
 
 export function kindForExtension(filePath: string): AssetKind | null {
   const ext = path.extname(filePath).toLowerCase();
@@ -251,7 +251,7 @@ export class AssetRegistry {
       for (const entry of entries) {
         const full = path.join(dir, entry.name);
         if (entry.isFile() && kindForExtension(full)) candidates.push(full);
-        else if (entry.isDirectory() && depth < 1 && !entry.name.startsWith('.')) await walk(full, depth + 1);
+        else if (entry.isDirectory() && depth < 3 && !entry.name.startsWith('.')) await walk(full, depth + 1);
         if (candidates.length > 2000) return;
       }
     };

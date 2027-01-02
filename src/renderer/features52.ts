@@ -56,6 +56,11 @@ import {
 } from '../core/bulkEdit59.js';
 import type { ClipPatch } from '../core/timeline.js';
 import type { Track } from '../core/model.js';
+import {
+  defaultMotion63, geoShapePoints63, sfxById63, synthSfxPcm63,
+  type Motion63Kind, type PhotoShow63Style,
+} from '../core/restore63.js';
+import { setClipTransitionOut63 } from '../core/timeline.js';
 
 export interface Features52Host {
   state(): EditorState;
@@ -426,10 +431,146 @@ export class Features52 {
         if (!next) return false;
         return host.run(label, (s) => updateClipProps(s, clip.id, { effects: next }));
       }
+      case 'sfx63': {
+        const entry = sfxById63(ref);
+        if (!entry) return false;
+        this.previewSfx63(ref);
+        const anchor = this.selectedClip();
+        const frames = Math.max(4, Math.round(entry.durationSec * this.fps()));
+        return host.run(label, (s) => addElementClip(s, {
+          ...this.placement59(),
+          kind: 'sfx', name: entry.nameAr, sourceIn: 0, sourceOut: frames,
+          restore63: {
+            sfxId: ref,
+            ...(anchor && via !== 'drag' ? { sfxAnchorClipId: anchor.id } : {}),
+          },
+        }).state);
+      }
+      case 'motion63': return host.run(label, (s) => addElementClip(s, {
+        ...this.placement59(),
+        kind: 'motion', name: item.title, sourceIn: 0, sourceOut: dur(5),
+        motion: { ...defaultMotionStyle('stat') },
+        restore63: { motion63: defaultMotion63(ref as Motion63Kind) },
+        animation: smartAnimation('rise'),
+      }).state);
+      case 'photo63': {
+        const images = host.state().project.mediaPool
+          .filter((a) => a.kind === 'image' && a.state === 'online');
+        if (!images.length) {
+          host.status('استورد صوراً أولاً ثم طبّق نمط عرض الصور عليها', true);
+          return false;
+        }
+        const first = images[0]!;
+        return host.run(label, (s) => addElementClip(s, {
+          ...this.placement59(),
+          kind: 'media', name: item.title, mediaId: first.id,
+          sourceIn: 0, sourceOut: dur(8),
+          restore63: { photoShow: {
+            style: ref as PhotoShow63Style,
+            assetIds: images.slice(0, 12).map((a) => a.id),
+            speed: 1, backgroundColor: '#0f172a',
+          } },
+        }).state);
+      }
+      case 'animation63': {
+        const apply = (clip: Clip): ClipPatch | null => ({
+          restore63: { ...(clip.restore63 ?? {}), textAnim63: ref as never },
+        });
+        const bulk = this.bulkLibrary59(label, (clip) => apply(clip));
+        if (bulk !== null) return bulk;
+        const clip = this.selectedClip();
+        if (!clip) { host.status('حدّد نصاً أو عنصراً أولاً لتطبيق الحركة', true); return false; }
+        return host.run(label, (s) => updateClipProps(s, clip.id, apply(clip)!));
+      }
+      case 'vfx63': return host.run(label, (s) => addElementClip(s, {
+        ...this.placement59(),
+        kind: 'vfx', name: item.title, sourceIn: 0, sourceOut: dur(5),
+        vfx: { ...defaultVfxStyle('particles') },
+        restore63: { vfx63: ref as never },
+        blendMode: 'screen',
+      }).state);
+      case 'geo63': {
+        const pts = geoShapePoints63(ref);
+        const shape: VectorShape52 = {
+          type: 'vector',
+          points: pts.map((pt) => ({
+            x: pt.x, y: pt.y, mode: 'corner' as const,
+            inHandle: null, outHandle: null,
+          })),
+          closed: true,
+          fill: { color: '#f59e0b', opacity: 1 },
+          stroke: { color: '#ffffff', opacity: 0, width: 0 },
+        };
+        return host.run(label, (s) => addElementClip(s, {
+          ...this.placement59(),
+          kind: 'vector', name: item.title, sourceIn: 0, sourceOut: dur(4),
+          vectorShape: shape, animation: smartAnimation('pop'),
+        }).state);
+      }
+      case 'social63': return host.run(label, (s) => addElementClip(s, {
+        ...this.placement59(),
+        kind: 'text', name: item.title,
+        text: `${String(item.payload.data?.glyph ?? '★')} ${item.title}`,
+        sourceIn: 0, sourceOut: dur(4),
+        textStyle: {
+          ...defaultTextStyle(), fontSize: 56, boxWidth: 760, boxHeight: 150,
+          color: '#ffffff',
+          backgroundColor: String(item.payload.data?.color ?? '#7c3aed'),
+          backgroundOpacity: 0.95, cornerRadius: 75, padding: 24,
+        },
+        animation: smartAnimation('pop'),
+      }).state);
+      case 'filter63': {
+        const clip = this.selectedClip();
+        if (!clip) { host.status('حدّد مقطعاً أولاً لتطبيق الفلتر', true); return false; }
+        return host.run(label, (s) => updateClipProps(s, clip.id, {
+          restore63: { ...(clip.restore63 ?? {}),
+            filter63: ref as never, filterAmount: 1,
+            ...(ref === 'blur-fill' ? { blurFill: true } : {}),
+            ...(ref === 'recolor' ? { hueShiftDeg: 120 } : {}) },
+        }));
+      }
+      case 'transition-out63': {
+        const clip = this.selectedClip();
+        if (!clip) { host.status('حدّد المقطع الذي ينتهي عنده الانتقال أولاً', true); return false; }
+        return host.run(label, (s) => setClipTransitionOut63(s, clip.id, {
+          type: ref, durationFrames: Math.min(
+            Math.round(this.fps() * 0.6), clipDurationFrames(clip)),
+          direction: 'left',
+        }));
+      }
+      case 'transition-layer63': return host.run(label, (s) => addElementClip(s, {
+        ...this.placement59(),
+        kind: 'vfx', name: item.title, sourceIn: 0,
+        sourceOut: Math.max(10, Math.round(this.fps() * 0.8)),
+        vfx: { ...defaultVfxStyle('glow') },
+        restore63: { transitionLayer: {
+          type: ref, color: '#ffffff', direction: 'left',
+        } },
+      }).state);
       default:
         host.status(`عنصر غير مدعوم في المتصفح: ${item.id}`, true);
         return false;
     }
+  }
+
+  private sfxCtx63: AudioContext | null = null;
+  /** Audible SFX preview (synthesized, same PCM as export). */
+  previewSfx63(id: string): void {
+    try {
+      this.sfxCtx63 ??= new AudioContext();
+      const ctx = this.sfxCtx63;
+      void ctx.resume();
+      const pcm = synthSfxPcm63(id, ctx.sampleRate);
+      const buffer = ctx.createBuffer(1, pcm.length, ctx.sampleRate);
+      buffer.copyToChannel(pcm as Float32Array<ArrayBuffer>, 0);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const gain = ctx.createGain();
+      gain.gain.value = 0.9;
+      src.connect(gain).connect(ctx.destination);
+      src.start();
+    } catch { /* audio preview unavailable */ }
   }
 
   private renderTemplates(list: HTMLElement, query: string): void {

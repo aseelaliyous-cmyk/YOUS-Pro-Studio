@@ -1173,6 +1173,27 @@ export class Compositor {
     }
   }
 
+  private filter63Canvas: HTMLCanvasElement | null = null;
+  /** Restore-63 sepia/negative/recolor via canvas filter (both paths). */
+  private filter63Source(
+    src: TexImageSource, w: number, h: number, layer: SceneLayer,
+  ): TexImageSource {
+    const f = layer.restore63?.filter63;
+    if (!f || f === 'blur-fill' || w <= 0 || h <= 0) return src;
+    if (!this.filter63Canvas) this.filter63Canvas = document.createElement('canvas');
+    const c = this.filter63Canvas;
+    c.width = Math.min(2048, w); c.height = Math.min(2048, h);
+    const ctx = c.getContext('2d')!;
+    const a = layer.restore63?.filterAmount ?? 1;
+    ctx.filter = f === 'sepia' ? `sepia(${a})`
+      : f === 'negative' ? `invert(${a})`
+      : `hue-rotate(${(layer.restore63?.hueShiftDeg ?? 120) * a}deg) saturate(1.25)`;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.drawImage(src as CanvasImageSource, 0, 0, c.width, c.height);
+    ctx.filter = 'none';
+    return c;
+  }
+
   private captionSource(layer: SceneLayer): HTMLCanvasElement {
     const text = layer.kind === 'caption' ? layer.text : '';
     const style = layer.kind === 'caption' ? layer.captionStyle : undefined;
@@ -1534,6 +1555,10 @@ export class Compositor {
       rect.halfW *= styled.growX;
       rect.halfH *= styled.growY;
     }
+    if (uploadSrc && layer.restore63?.filter63) {
+      const fd = sourceDims(uploadSrc);
+      uploadSrc = this.filter63Source(uploadSrc, fd.w, fd.h, layer);
+    }
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -1556,8 +1581,8 @@ export class Compositor {
     const cr = layer.clipRect;
     gl.uniform4f(u('uClip'), cr?.x0 ?? 0, cr?.y0 ?? 0, cr?.x1 ?? 1, cr?.y1 ?? 1);
     gl.uniform2f(u('uFlip'),
-      layer.kind === 'shape' && layer.shape.flipX ? -1 : 1,
-      layer.kind === 'shape' && layer.shape.flipY ? -1 : 1);
+      (layer.kind === 'shape' && layer.shape.flipX) || layer.restore63?.flipX ? -1 : 1,
+      (layer.kind === 'shape' && layer.shape.flipY) || layer.restore63?.flipY ? -1 : 1);
     this.setMaskUniforms(layer.mask, { w: rect.halfW * 2, h: rect.halfH * 2 });
     this.setExtrasUniforms(layer, { w: rect.halfW * 2, h: rect.halfH * 2 },
       Boolean(cpuOrder61));
@@ -1810,6 +1835,10 @@ export class Compositor {
         drawDims.h || dims.h, layer.grade,
         opts.alphaPreviewClipId === (layer.tile?.composerClipId ?? layer.clipId));
     }
+    if (drawSrc && layer.restore63?.filter63) {
+      const fd = sourceDims(drawSrc);
+      drawSrc = this.filter63Source(drawSrc, fd.w || dims.w, fd.h || dims.h, layer);
+    }
     if (layer.tile) {
       const raster = this.tileRaster(scene, layer, drawSrc);
       drawSrc = raster.canvas;
@@ -1843,9 +1872,9 @@ export class Compositor {
           target.transform(1, Math.tan((q.skewYDeg ?? 0) * Math.PI / 180),
             Math.tan((q.skewXDeg ?? 0) * Math.PI / 180), 1, 0, 0);
         }
-        if (layer.kind === 'shape') {
-          target.scale(layer.shape.flipX ? -1 : 1, layer.shape.flipY ? -1 : 1);
-        }
+        target.scale(
+          (layer.kind === 'shape' && layer.shape.flipX) || layer.restore63?.flipX ? -1 : 1,
+          (layer.kind === 'shape' && layer.shape.flipY) || layer.restore63?.flipY ? -1 : 1);
         target.drawImage(drawSrc as CanvasImageSource,
           -rect.halfW, -rect.halfH, rect.halfW * 2, rect.halfH * 2);
       }
